@@ -4399,10 +4399,8 @@ static void OGSInstallHooks(void) {
         self.roundClockButton.layer.borderWidth = 0.75;
         self.roundClockButton.layer.borderColor = [UIColor colorWithRed:0.59 green:0.68 blue:0.77 alpha:0.40].CGColor;
         [self.menuPanel addSubview:self.roundClockButton];
-        self.grenade31Button = [self makeBtn:CGRectMake(8, 360, 134, 28)
-            title:@"قنابل متجددة: إيقاف" bg:darkGray action:@selector(toggleGrenade31:)];
-        [self.menuPanel addSubview:self.grenade31Button];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 360, 134, 28)
+        // Remove the non-working grenade control; preserve all other actions.
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 360, 274, 28)
             title:@"سعة الروم (2–32)" bg:hostBlue action:@selector(promptRoomCapacity:)]];
         // OGS60: same clock action; preset row shifts the room actions down.
         // The stale knife-range, chat-hook and local-ban switches are omitted;
