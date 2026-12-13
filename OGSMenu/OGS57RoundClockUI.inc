@@ -139,10 +139,11 @@
             }
             // Use exact live model when an observed sample exists. Otherwise
             // a documented human-reading fallback adjusts the shared key.
-            const bool fresh = OGS57GetSample(room, actor, &sample) &&
-                autoObserved;
+            ogs57::Clock freshSample;
+            const bool fresh = autoObserved &&
+                OGS57GetSample(room, actor, &freshSample);
             if (fresh && llabs((long long)current -
-                               (long long)llround(sample.displayedRemaining)) <= 3)
+                               (long long)llround(freshSample.displayedRemaining)) <= 3)
                 [self ogs57QueueAction:1 value:(double)target reading:0.0];
             else
                 [self ogs57QueueAction:3 value:(double)target
