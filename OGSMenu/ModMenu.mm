@@ -207,6 +207,12 @@ static NSString *gOGSSelfNicknamePending = nil; // gStateLock
 static uintptr_t gOGSSelfNicknameRoom = 0;       // gStateLock
 static int32_t gOGSSelfNicknameActor = 0;        // gStateLock
 static double gOGSSelfNicknameLastQueuedAt = 0.; // gStateLock
+// Name pairing state is scoped to the current local actor and room.
+typedef enum : uint8_t { OGSNameManual, OGSNamePair, OGSNameRestore } OGSNameAction;
+static OGSNameAction gOGSNamePendingAction = OGSNameManual; // gStateLock
+static NSString *gOGSNameBeforePair = nil; // gStateLock
+static uintptr_t gOGSNameBeforePairRoom = 0; // gStateLock
+static int32_t gOGSNameBeforePairActor = 0; // gStateLock
 static volatile uint32_t gOGSSelfNicknameQueuedCount = 0;
 static volatile uint32_t gOGSSelfNicknameLocalApplied = 0;
 static volatile uint32_t gOGSSelfNicknameRejected = 0;
@@ -1520,6 +1526,7 @@ static void OGSProcessSpeed(void) {
 - (void)fetchGitHubCloudConfigWithFeedback:(BOOL)showFeedback;
 - (BOOL)shouldAutoKickPeerWithName:(NSString *)normName actorID:(int32_t)actID;
 - (NSUInteger)bannedCountSafe;
+- (BOOL)queueSelfNickname:(NSString *)entry room:(uintptr_t)room actor:(int32_t)actor action:(OGSNameAction)action;
 @end
 
 // ============================================================
@@ -2608,6 +2615,7 @@ static bool OGSIsExecutableGameAddress(uintptr_t addr);
 // Never access other players, forge a Photon property event or call from UIKit.
 static void OGSProcessSelfNicknameOnPhotonThread(void) {
     NSString *requested = nil;
+    OGSNameAction action = OGSNameManual;
     uintptr_t boundRoom = 0;
     int32_t boundActor = 0;
     os_unfair_lock_lock(&gStateLock);
@@ -2616,6 +2624,8 @@ static void OGSProcessSelfNicknameOnPhotonThread(void) {
         gOGSSelfNicknamePending = nil;
         boundRoom = gOGSSelfNicknameRoom;
         boundActor = gOGSSelfNicknameActor;
+        action = gOGSNamePendingAction;
+        gOGSNamePendingAction = OGSNameManual;
     }
     os_unfair_lock_unlock(&gStateLock);
     if (!requested) return;
@@ -2653,6 +2663,14 @@ static void OGSProcessSelfNicknameOnPhotonThread(void) {
         __atomic_fetch_add(&gOGSSelfNicknameRejected, 1u, __ATOMIC_RELAXED);
         return;
     }
+    NSString *beforePair = nil;
+    if (action == OGSNamePair) {
+        beforePair = OGSReadIl2CppString(((PlayerGetNameFn)nameGetter)(localPlayer, NULL));
+        if (!beforePair.length) {
+            __atomic_fetch_add(&gOGSSelfNicknameFailed, 1u, __ATOMIC_RELAXED);
+            return;
+        }
+    }
     void *managed = OGSManagedStringFromNSString(requested);
     if (!managed) {
         __atomic_fetch_add(&gOGSSelfNicknameFailed, 1u, __ATOMIC_RELAXED);
@@ -2663,9 +2681,23 @@ static void OGSProcessSelfNicknameOnPhotonThread(void) {
 
     void *localName = ((PlayerGetNameFn)nameGetter)(localPlayer, NULL);
     NSString *readBack = OGSReadIl2CppString(localName);
-    if (readBack && [readBack isEqualToString:requested])
+    if (readBack && [readBack isEqualToString:requested]) {
+        os_unfair_lock_lock(&gStateLock);
+        if (action == OGSNamePair &&
+            (!gOGSNameBeforePair || gOGSNameBeforePairRoom != room ||
+             gOGSNameBeforePairActor != actor)) {
+            gOGSNameBeforePair = [beforePair copy];
+            gOGSNameBeforePairRoom = room;
+            gOGSNameBeforePairActor = actor;
+        } else if (action == OGSNameRestore &&
+                   gOGSNameBeforePairRoom == room && gOGSNameBeforePairActor == actor) {
+            gOGSNameBeforePair = nil;
+            gOGSNameBeforePairRoom = 0;
+            gOGSNameBeforePairActor = 0;
+        }
+        os_unfair_lock_unlock(&gStateLock);
         __atomic_fetch_add(&gOGSSelfNicknameLocalApplied, 1u, __ATOMIC_RELAXED);
-    else
+    } else
         __atomic_fetch_add(&gOGSSelfNicknameFailed, 1u, __ATOMIC_RELAXED);
     // Read-back is local only; server acceptance is intentionally not claimed.
 }
@@ -4412,8 +4444,16 @@ static void OGSInstallHooks(void) {
         self.roundClockButton.layer.borderColor = [UIColor colorWithRed:0.59 green:0.68 blue:0.77 alpha:0.40].CGColor;
         [self.menuPanel addSubview:self.roundClockButton];
         // Nonfunctional grenade-restock button removed from the menu.
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 310, 134, 26)
-            title:@"سعة الروم (2–32)" bg:hostBlue action:@selector(promptRoomCapacity:)]];
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 310, 80, 26)
+            title:@"سعة الروم" bg:hostBlue action:@selector(promptRoomCapacity:)]];
+        UIButton *pairName = [self makeBtn:CGRectMake(94, 310, 112, 26)
+            title:@"مطابقة الاسم المحدد" bg:darkGray action:@selector(pairSelectedDisplayName:)];
+        pairName.titleLabel.adjustsFontSizeToFitWidth = YES;
+        pairName.titleLabel.minimumScaleFactor = 0.75;
+        pairName.accessibilityHint = @"يستخدم اسمًا مميزًا بعلامة ثنائي لحسابك فقط";
+        [self.menuPanel addSubview:pairName];
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(212, 310, 70, 26)
+            title:@"استعادة اسمي" bg:darkGray action:@selector(restorePairedDisplayName:)]];
         // OGS60: compact rows keep every control on the same screen.
         // The stale knife-range, chat-hook and local-ban switches are omitted;
         // none has a verified working runtime effect in the supplied trace.
@@ -5602,6 +5642,10 @@ static void OGSInstallHooks(void) {
 }
 
 - (BOOL)queueSelfNickname:(NSString *)entry room:(uintptr_t)room actor:(int32_t)actor {
+    return [self queueSelfNickname:entry room:room actor:actor action:OGSNameManual];
+}
+
+- (BOOL)queueSelfNickname:(NSString *)entry room:(uintptr_t)room actor:(int32_t)actor action:(OGSNameAction)action {
     // Count user-perceived characters (grapheme clusters) so Arabic
     // diacritics and joined emoji do not consume multiple character slots.
     __block NSUInteger characterCount = 0;
@@ -5637,6 +5681,7 @@ static void OGSInstallHooks(void) {
         gOGSSelfNicknameRoom = room;
         gOGSSelfNicknameActor = actor;
         gOGSSelfNicknameLastQueuedAt = now;
+        gOGSNamePendingAction = action;
     }
     os_unfair_lock_unlock(&gStateLock);
     if (busy || limited) {
@@ -5647,6 +5692,51 @@ static void OGSInstallHooks(void) {
     __atomic_fetch_add(&gOGSSelfNicknameQueuedCount, 1u, __ATOMIC_RELAXED);
     self.statusLabel.text = @"الاسم في انتظار إطار Photon؛ راجع التشخيص للتأكيد المحلي";
     return YES;
+}
+
+- (void)pairSelectedDisplayName:(UIButton *)sender {
+    (void)sender;
+    uintptr_t room = 0;
+    int32_t actor = 0, master = 0;
+    OGSRoomSnapshot snapshot = OGSCurrentSnapshot();
+    uint32_t index = __atomic_load_n(&gOGS.selectedPeer, __ATOMIC_ACQUIRE);
+    if (!OGSReadAutoRoom(&room, &actor, &master) || actor <= 0 ||
+        !snapshot.inRoom || snapshot.roomAddress != room || index >= snapshot.count ||
+        self.selectionRoom51 != room || snapshot.peers[index].actorID != self.selectionActor51 ||
+        snapshot.peers[index].actorID == actor) {
+        [self showQuickNotice:@"اختر لاعبًا متاحًا في الروم الحالي"];
+        return;
+    }
+    NSString *visible = [NSString stringWithUTF8String:snapshot.peers[index].name];
+    if (!visible.length) {
+        [self showQuickNotice:@"الاسم المحدد غير متاح"];
+        return;
+    }
+    // Distinguish the two accounts; never submit an exact impersonation.
+    NSString *paired = [visible stringByAppendingString:@" · ثنائي"];
+    BOOL queued = [self queueSelfNickname:paired room:room actor:actor action:OGSNamePair];
+    [self showQuickNotice:queued ? @"تم تجهيز اسم الثنائي · بانتظار التنفيذ" : self.statusLabel.text];
+}
+
+- (void)restorePairedDisplayName:(UIButton *)sender {
+    (void)sender;
+    uintptr_t room = 0;
+    int32_t actor = 0, master = 0;
+    if (!OGSReadAutoRoom(&room, &actor, &master) || actor <= 0) {
+        [self showQuickNotice:@"استعادة الاسم تحتاج الروم الحالي"];
+        return;
+    }
+    NSString *previous = nil;
+    os_unfair_lock_lock(&gStateLock);
+    if (gOGSNameBeforePairRoom == room && gOGSNameBeforePairActor == actor)
+        previous = gOGSNameBeforePair;
+    os_unfair_lock_unlock(&gStateLock);
+    if (!previous.length) {
+        [self showQuickNotice:@"لا يوجد اسم محفوظ من المطابقة في هذا الروم"];
+        return;
+    }
+    BOOL queued = [self queueSelfNickname:previous room:room actor:actor action:OGSNameRestore];
+    [self showQuickNotice:queued ? @"تم تجهيز استعادة اسمك · بانتظار التنفيذ" : self.statusLabel.text];
 }
 
 - (void)applySelfNicknamePreset:(UIButton *)button {
