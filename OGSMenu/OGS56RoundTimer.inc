@@ -102,7 +102,7 @@ static void OGS56ProcessRoundExtensionOnPhotonThread(void) {
         room == requestedRoom && actor == requestedActor &&
         OGSReadMemory(room + 0x38u, &isOpen, sizeof(isOpen)) &&
         OGSReadMemory(room + 0x39u, &isVisible, sizeof(isVisible));
-    if (!roomValid || actor != master || isOpen || isVisible) {
+    if (!roomValid || actor != master || isOpen) {
         __atomic_store_n(&gOGS56RoundStatus, 3u, __ATOMIC_RELEASE);
         __atomic_fetch_add(&gOGS56RoundRejected, 1u, __ATOMIC_RELAXED);
         return;
@@ -236,7 +236,7 @@ static void OGS56ProcessRoundExtensionOnPhotonThread(void) {
         finalRoom != room || finalActor != actor || finalMaster != actor ||
         !OGSReadMemory(room + 0x38u, &finalOpen, sizeof(finalOpen)) ||
         !OGSReadMemory(room + 0x39u, &finalVisible, sizeof(finalVisible)) ||
-        finalOpen || finalVisible) {
+        finalOpen) {
         __atomic_store_n(&gOGS56RoundStatus, 3u, __ATOMIC_RELEASE);
         return;
     }
@@ -319,7 +319,7 @@ static void OGS57RatePhotonTick(void) {
         master != actor ||
         !OGSReadMemory(room + 0x38u, &open, sizeof(open)) ||
         !OGSReadMemory(room + 0x39u, &visible, sizeof(visible)) ||
-        open || visible) {
+        open) {
         OGS57DisableRate();
         return;
     }
