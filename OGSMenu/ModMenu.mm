@@ -1,6 +1,7 @@
 #include "OGS51TrainingPolicy.h"
 #include "OGS56RoundTimerPolicy.h"
 #include "OGS57RoundClockPolicy.h"
+#include "OGS59ClockInputPolicy.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <os/lock.h>
