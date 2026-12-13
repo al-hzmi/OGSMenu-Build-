@@ -1,5 +1,6 @@
 #include "OGS51TrainingPolicy.h"
 #include "OGS56RoundTimerPolicy.h"
+#include "OGS57RoundClockPolicy.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <os/lock.h>
@@ -916,6 +917,7 @@ static bool OGSReadAutoRoom(uintptr_t *roomOut, int32_t *localOut, int32_t *mast
 // Neither visibility nor IsOpen is relevant to this test. The room MUST
 // have exactly two slots, both occupied, and retain the same local actor.
 #include "OGS56RoundTimer.inc"
+#include "OGS57ClockSampling.inc"
 
 static bool OGSReadTwoPlayerLabRoom(uintptr_t *roomOut, int32_t *actorOut,
                                      int32_t *masterOut, uint8_t *maxOut,
@@ -2803,6 +2805,7 @@ static void hook_PhotonHandlerUpdate(void *self, void *method) {
     OGSProcessRoomCapacityOnPhotonThread();
     OGS56ProcessRoundExtensionOnPhotonThread();
     OGS56ObserveRoundExtensionOnPhotonThread();
+    OGS57RatePhotonTick();
     OGSProcessHostHandoffOnPhotonThread();
     // Original-client team changes are Photon player-property operations.
     // Do not strand queued requests behind an inactive RoomController.Update.
@@ -3961,6 +3964,21 @@ static void OGSInstallHooks(void) {
     if (!OGSInstallPointerSlotHook(gOffsets.tblOnEvent, (void *)&hook_OnEvent,
                                     (void **)&orig_OnEvent))
         __atomic_fetch_add(&gOGSOnEventInstallFailures, 1u, __ATOMIC_RELAXED);
+    // Exact fps 3.4.0 RoomController.FixedUpdate MI30041 slot:
+    // read-only observation forwarded to the original method once.
+    uintptr_t clockSlot = OGSResolveRVA(kOGS57FixedUpdateSlot);
+    uintptr_t clockEntry = OGSResolveRVA(kOGS57FixedUpdateEntry);
+    void *clockPointer = nullptr;
+    if (clockSlot && clockEntry &&
+        OGSReadPointer(clockSlot, &clockPointer) &&
+        (clockPointer == (void *)clockEntry ||
+         clockPointer == (void *)&hook_OGS57RoomFixedUpdate)) {
+        bool ok = OGSInstallPointerSlotHook(kOGS57FixedUpdateSlot,
+            (void *)&hook_OGS57RoomFixedUpdate,
+            (void **)&gOGS57OriginalFixedUpdate);
+        __atomic_store_n(&gOGS57ClockHookActive, ok ? 1u : 0u,
+                         __ATOMIC_RELEASE);
+    }
     if (!OGSInstallPointerSlotHook(kOGSPhotonHandlerUpdateSlot,
                                     (void *)&hook_PhotonHandlerUpdate,
                                     (void **)&orig_PhotonHandlerUpdate))
@@ -4171,7 +4189,7 @@ static void OGSInstallHooks(void) {
         self.menuPanel.hidden = YES;
 
         self.titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 5, 240, 18)];
-        self.titleLabel.text = @"OGS56";
+        self.titleLabel.text = @"OGS57";
         self.titleLabel.textColor = [UIColor whiteColor];
         self.titleLabel.textAlignment = NSTextAlignmentCenter;
         self.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
@@ -4331,7 +4349,7 @@ static void OGSInstallHooks(void) {
         [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 320, 134, 28)
             title:@"سعة الروم (2–32)" bg:hostBlue action:@selector(promptRoomCapacity:)]];
         [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 352, 274, 28)
-            title:@"⏱ تمديد الجولة الأصلية" bg:hostBlue action:@selector(promptPrivateRoundExtension:)]];
+            title:@"⏱ وقت الجولة — ضبط وسرعة" bg:hostBlue action:@selector(promptPrivateRoundExtension:)]];
         // The stale knife-range, chat-hook and local-ban switches are omitted;
         // none has a verified working runtime effect in the supplied trace.
 
@@ -4671,7 +4689,7 @@ static void OGSInstallHooks(void) {
     int32_t readPresence = __atomic_load_n(&gOGSPresenceReadOnly, __ATOMIC_ACQUIRE);
     int32_t localActor = __atomic_load_n(&gOGSPresenceActorID, __ATOMIC_ACQUIRE);
     int32_t localMaster = __atomic_load_n(&gOGSLocalMasterActorID, __ATOMIC_ACQUIRE);
-    self.titleLabel.text = @"OGS56";
+    self.titleLabel.text = @"OGS57";
     uint32_t selected = __atomic_load_n(&gOGS.selectedPeer, __ATOMIC_ACQUIRE);
 
     if (count == 0) {
@@ -6085,7 +6103,7 @@ static void OGSInstallHooks(void) {
     [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
     [rootVC presentViewController:alert animated:YES completion:nil];
 }
-#include "OGS56RoundTimerUI.inc"
+#include "OGS57RoundClockUI.inc"
 @end
 
 __attribute__((constructor))
