@@ -31,6 +31,10 @@ static double gOGS57RateLastTickAt = 0.; // gStateLock
 static double gOGS57RateLastRequestAt = 0.; // gStateLock
 static uint32_t gOGS57RateAttempts = 0; // gStateLock
 static bool gOGS57RateAwaiting = false; // gStateLock
+// Estimate is derived from explicit user input or verified live sampling.
+// It is used only to stop bounded corrections before the next round ends;
+// it is never displayed as if it were an authoritative server clock.
+static double gOGS57RateRemainingEstimate = 0.; // gStateLock
 static volatile uint32_t gOGS57RateStopped = 0;
 static volatile uint32_t gOGS57RateRequested = 0;
 static bool OGS57GetSample(uintptr_t room, int32_t actor, ogs57::Clock *out);
@@ -165,6 +169,28 @@ static void OGS56ProcessRoundExtensionOnPhotonThread(void) {
             ogs57::Result::Allowed : ogs57::Result::OutOfBounds;
         proposal.before = oldReference;
         proposal.after = static_cast<float>(targetRef);
+    } else if (mode == 2 && !clock) {
+        // Documented manual-HUD fallback for the rate mode. Read-only
+        // sampling hooks are not guaranteed to be called by Unity.
+        double estimated = 0., rate = 1.0;
+        os_unfair_lock_lock(&gStateLock);
+        estimated = gOGS57RateRemainingEstimate;
+        rate = gOGS57Rate;
+        os_unfair_lock_unlock(&gStateLock);
+        const double nextRef = (double)oldReference + requestedValue;
+        if (rate == 1.0 || !ogs57::supportedRate(rate) ||
+            !std::isfinite(estimated) || estimated < 15.0 ||
+            !std::isfinite(requestedValue) ||
+            std::fabs(requestedValue) > 18.0 ||
+            std::fabs(requestedValue) < 0.05 ||
+            !std::isfinite(nextRef) ||
+            nextRef < now - 7200.0 || nextRef > now + 1800.0) {
+            __atomic_store_n(&gOGS56RoundStatus, 8u, __ATOMIC_RELEASE);
+            return;
+        }
+        proposal.result = ogs57::Result::Allowed;
+        proposal.before = oldReference;
+        proposal.after = static_cast<float>(nextRef);
     } else {
         const ogs57::Action action = mode == 1 ? ogs57::Action::SetRemaining :
                                    mode == 2 ? ogs57::Action::RateCorrection :
@@ -324,7 +350,16 @@ static void OGS57RatePhotonTick(void) {
         OGS57DisableRate(); return;
     }
     ogs57::Clock sample;
-    if (!OGS57GetSample(room, actor, &sample)) {
+    const bool sampled = OGS57GetSample(room, actor, &sample);
+    double estimate = 0.0;
+    os_unfair_lock_lock(&gStateLock);
+    estimate = gOGS57RateRemainingEstimate;
+    os_unfair_lock_unlock(&gStateLock);
+    if (!sampled && (!std::isfinite(estimate) ||
+                     estimate - rate * dt < 15.0)) {
+        OGS57DisableRate(); return;
+    }
+    if (sampled && sample.displayedRemaining - rate * dt < 15.0) {
         OGS57DisableRate(); return;
     }
 
@@ -344,6 +379,9 @@ static void OGS57RatePhotonTick(void) {
         gOGS57RateLastTickAt = wallNow;
         gOGS57RateLastRequestAt = wallNow;
         ++gOGS57RateAttempts;
+        gOGS57RateRemainingEstimate = sampled ?
+            (double)sample.displayedRemaining - rate * dt :
+            estimate - rate * dt;
         gOGS57RateAwaiting = true;
         gOGS56LastQueueAt = wallNow;
         __atomic_store_n(&gOGS56RoundStatus, 1u, __ATOMIC_RELEASE);
