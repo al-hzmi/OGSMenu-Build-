@@ -47,8 +47,8 @@ jobs:
         run: clang++ -std=c++17 -Wall -Wextra -Werror -pedantic tests/test_original_client_team_policy.cpp -o /tmp/ogs-original-team && /tmp/ogs-original-team
       - name: Test training input bounds and stale markers
         run: clang++ -std=c++17 -Wall -Wextra -Werror -pedantic tests/test_ogs51_training.cpp -o /tmp/ogs51-training && /tmp/ogs51-training
-      - name: Check OGS57 round clock, seek and rate controls
-        run: python3 tools/test_ogs57_ui.py
+      - name: Check OGS58 visible closed-room entry and clock controls
+        run: python3 tools/test_ogs58_ui.py
       - name: Test private room round extension policy
         run: clang++ -std=c++17 -Wall -Wextra -Werror -pedantic tests/test_ogs56_round_timer.cpp -o /tmp/ogs56-round-timer && /tmp/ogs56-round-timer
       - name: Test synchronized target and bounded rate policy
