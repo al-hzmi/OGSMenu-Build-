@@ -97,6 +97,19 @@ if release == "OGS60":
     queue = src[src.index("- (BOOL)queueSelfNickname:"):src.index("- (void)applySelfNicknamePreset:")]
     for required in ("OGSHasForbiddenNicknameControls(entry)", "currentRoom != room",
                      "currentActor != actor", "gOGSSelfNicknamePending != nil",
-                     "gOGSSelfNicknameLastQueuedAt < 10.0", "gOGSSelfNicknamePending = [entry copy]"):
+                     "gOGSSelfNicknameLastQueuedAt < 1.0", "gOGSSelfNicknamePending = [entry copy]"):
         check(required in queue, f"nickname guard lost: {required}")
     print("PASS exact nickname presets and existing guard preservation")
+
+    # The self-name UX revision must keep all other nickname guards above.
+    check('@selector(copySelectedName:)' in menu, "copy-only action removed")
+    check('@selector(pairSelectedDisplayName:)' in menu, "pairing action missing")
+    check('@selector(restorePairedDisplayName:)' in menu, "restore action missing")
+    check('@selector(openLocalMessageDraft:)' not in menu, "removed chat action reappeared")
+    check('stringByAppendingString:@" · ثنائي"' in src, "paired names must remain distinguishable")
+    check('gOGSNameBeforePairRoom == room && gOGSNameBeforePairActor == actor' in src,
+          "restore must remain room- and actor-bound")
+    check('gOGSNameBeforePair = [beforePair copy];' in src, "original name not saved")
+    check('now - gOGSSelfNicknameLastQueuedAt < 1.0;' in queue,
+          "self nickname interval must remain one second")
+    print("PASS self-name UI and restore static invariants")
