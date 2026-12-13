@@ -63,10 +63,10 @@ inline Proposal plan(bool validRoom, bool isMaster, bool isOpen, bool isVisible,
     p.after = currentReference;
     if (!validRoom) { p.result = Result::InvalidRoom; return p; }
     if (!isMaster) { p.result = Result::NotMaster; return p; }
-    // No requirement to hide the room. Only existing joined players can
-    // remain after host sets IsOpen=false.
+    // Do not mutate privacy settings or require hidden/closed rooms.
+    // Authority check is based on the current local MasterClient.
+    (void)isOpen;
     (void)isVisible;
-    if (isOpen) { p.result = Result::NotPrivate; return p; }
     if (!std::isfinite(now) || now <= 0 || now > 1e8 ||
         !std::isfinite(currentReference)) {
         p.result = Result::BadTime; return p;
@@ -83,11 +83,10 @@ inline Proposal plan(bool validRoom, bool isMaster, bool isOpen, bool isVisible,
             value > kMaxShiftSeconds) {
             p.result = Result::BadInput; return p;
         }
-        // The previous verified OGS56 extension could operate without a
-        // RoomController sample. Retain that behavior for positive deltas.
-        if (!std::isfinite(estimatedBefore) && value < 0) {
-            p.result = Result::MissingSnapshot; return p;
-        }
+        // Relative +/- operations do not need a displayed-time sample:
+        // update the exact synchronized reference relative to its fresh value.
+        // This also permits negative adjustments when live HUD sampling is
+        // unavailable. The underlying round may end if time reaches zero.
         delta = value;
     } else if (action == Action::SetRemaining) {
         if (value < kMinimumSeconds || value > kMaximumSeconds) {
