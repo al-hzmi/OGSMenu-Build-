@@ -15,7 +15,26 @@ static constexpr uintptr_t kOGS56SetRoomPropsRVA        = 0x013F2774;
 static constexpr uintptr_t kOGS56PhotonTimeRVA          = 0x013CC16C;
 static uintptr_t gOGS56RoundRoom = 0; // gStateLock
 static int32_t gOGS56RoundActor = 0;   // gStateLock
+// Legacy positive extension remains supported; new actions are explicit.
 static int32_t gOGS56AddedSeconds = 0; // gStateLock
+// Request modes: 0=relative seconds, 1=set displayed remaining,
+// 2=scheduled rate correction, 3=manual displayed-time fallback.
+static int32_t gOGS57ClockRequestMode = 0; // gStateLock
+static double gOGS57ClockRequestValue = 0.; // gStateLock
+static double gOGS57ClockManualReading = 0.; // gStateLock
+static double gOGS57ClockQueuedAt = 0.; // gStateLock
+static double gOGS57Rate = 1.0; // gStateLock
+static uintptr_t gOGS57RateRoom = 0; // gStateLock
+static int32_t gOGS57RateActor = 0; // gStateLock
+static double gOGS57RateEnabledAt = 0.; // gStateLock
+static double gOGS57RateLastTickAt = 0.; // gStateLock
+static double gOGS57RateLastRequestAt = 0.; // gStateLock
+static uint32_t gOGS57RateAttempts = 0; // gStateLock
+static bool gOGS57RateAwaiting = false; // gStateLock
+static volatile uint32_t gOGS57RateStopped = 0;
+static volatile uint32_t gOGS57RateRequested = 0;
+static bool OGS57GetSample(uintptr_t room, int32_t actor, ogs57::Clock *out);
+
 static double gOGS56LastQueueAt = 0.; // gStateLock
 static volatile uint32_t gOGS56RoundPending = 0;
 // 0=idle, 1=queued, 2=method called (not ACK), 3=unsafe room/client,
@@ -56,17 +75,22 @@ static bool OGS56ReadRoomRef(uintptr_t room, void *key, void *floatType,
 
 static void OGS56ProcessRoundExtensionOnPhotonThread(void) {
     uintptr_t requestedRoom = 0;
-    int32_t requestedActor = 0, delta = 0;
+    int32_t requestedActor = 0, delta = 0, mode = 0;
+    double requestedValue = 0., manualReading = 0., queuedAt = 0.;
     os_unfair_lock_lock(&gStateLock);
     if (__atomic_load_n(&gOGS56RoundPending, __ATOMIC_ACQUIRE)) {
         requestedRoom = gOGS56RoundRoom;
         requestedActor = gOGS56RoundActor;
         delta = gOGS56AddedSeconds;
+        mode = gOGS57ClockRequestMode;
+        requestedValue = gOGS57ClockRequestValue;
+        manualReading = gOGS57ClockManualReading;
+        queuedAt = gOGS57ClockQueuedAt;
         __atomic_store_n(&gOGS56RoundPending, 0u, __ATOMIC_RELEASE);
     }
     os_unfair_lock_unlock(&gStateLock);
 
-    if (!delta) return;
+    if (!delta && mode == 0) return;
     uintptr_t room = 0;
     int32_t actor = 0, master = 0;
     uint8_t isOpen = 1, isVisible = 1;
@@ -117,11 +141,44 @@ static void OGS56ProcessRoundExtensionOnPhotonThread(void) {
         return;
     }
     const double now = ((OGS56NetworkTimeFn)photonTime)(nullptr);
-    ogs56::RoundChange proposal = ogs56::planRoundExtension(
-        true, actor == master, isOpen != 0, isVisible != 0,
-        delta, now, oldReference);
-    if (proposal.verdict != ogs56::Verdict::Allowed) {
-        __atomic_store_n(&gOGS56RoundStatus, 5u, __ATOMIC_RELEASE);
+    ogs57::Clock sample;
+    ogs57::Clock *clock = OGS57GetSample(room, actor, &sample) ?
+                          &sample : nullptr;
+    ogs57::Proposal proposal;
+    if (mode == 3) {
+        // Human-supplied HUD reading is an explicit fallback when the
+        // read-only RoomController clock hook has not been reached.
+        const double wallElapsed = CFAbsoluteTimeGetCurrent() - queuedAt;
+        const double reportedNow = manualReading - wallElapsed;
+        const double shift = requestedValue - reportedNow;
+        if (!std::isfinite(reportedNow) || !std::isfinite(shift) ||
+            wallElapsed < 0.0 || wallElapsed > 4.0 ||
+            reportedNow < 5.0 || reportedNow > 1800.0 ||
+            requestedValue < 5.0 || requestedValue > 1800.0 ||
+            std::fabs(shift) > 1800.0) {
+            __atomic_store_n(&gOGS56RoundStatus, 8u, __ATOMIC_RELEASE);
+            return;
+        }
+        const double targetRef = (double)oldReference + shift;
+        proposal.result = std::isfinite(targetRef) &&
+            targetRef >= now - 7200.0 && targetRef <= now + 1800.0 ?
+            ogs57::Result::Allowed : ogs57::Result::OutOfBounds;
+        proposal.before = oldReference;
+        proposal.after = static_cast<float>(targetRef);
+    } else {
+        const ogs57::Action action = mode == 1 ? ogs57::Action::SetRemaining :
+                                   mode == 2 ? ogs57::Action::RateCorrection :
+                                               ogs57::Action::Delta;
+        proposal = ogs57::plan(true, true, false, false, action,
+                               mode == 0 ? (double)delta : requestedValue,
+                               now, oldReference, clock);
+    }
+    if (proposal.result != ogs57::Result::Allowed ||
+        !std::isfinite(proposal.after)) {
+        __atomic_store_n(&gOGS56RoundStatus,
+            proposal.result == ogs57::Result::MissingSnapshot ||
+            proposal.result == ogs57::Result::ClockMismatch ? 7u : 8u,
+            __ATOMIC_RELEASE);
         return;
     }
 
@@ -136,7 +193,7 @@ static void OGS56ProcessRoundExtensionOnPhotonThread(void) {
     }
     ((OGS56TableCtorFn)tableCtor)(nextProperties, nullptr);
     ((OGS56TableCtorFn)tableCtor)(expectedProperties, nullptr);
-    float nextFloat = proposal.newReference;
+    float nextFloat = proposal.after;
     void *nextValue = ((OGS56ValueBoxFn)boxValue)(floatType, &nextFloat);
     if (!nextValue) {
         __atomic_store_n(&gOGS56RoundStatus, 4u, __ATOMIC_RELEASE);
@@ -161,7 +218,7 @@ static void OGS56ProcessRoundExtensionOnPhotonThread(void) {
     ++gOGS56RoundAttempts;
     gOGS56ObserveRoom = room;
     gOGS56ObserveActor = actor;
-    gOGS56ObservedReference = (double)proposal.newReference;
+    gOGS56ObservedReference = (double)proposal.after;
     gOGS56SentAt = CFAbsoluteTimeGetCurrent();
     ((OGS56SetRoomPropsFn)setProps)((void *)room, nextProperties,
                                     expectedProperties, false, nullptr);
