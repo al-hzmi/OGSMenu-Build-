@@ -4136,11 +4136,13 @@ static void OGSInstallHooks(void) {
     b.backgroundColor = bg;
     [b setTitle:t forState:UIControlStateNormal];
     [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
+    b.titleLabel.font = [UIFont systemFontOfSize:10.7 weight:UIFontWeightSemibold];
     b.titleLabel.adjustsFontSizeToFitWidth = YES;
     b.titleLabel.minimumScaleFactor = 0.78;
-    b.contentEdgeInsets = UIEdgeInsetsMake(0, 3, 0, 3);
-    b.layer.cornerRadius = 7.0;
+    b.contentEdgeInsets = UIEdgeInsetsMake(0, 5, 0, 5);
+    b.layer.cornerRadius = 6.0;
+    b.layer.borderWidth = 0.5;
+    b.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.10].CGColor;
     [b addTarget:self action:a forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
@@ -4159,7 +4161,7 @@ static void OGSInstallHooks(void) {
     // access to the final row on iPhone landscape and compact screens.
     if (self.menuPanel) {
         CGFloat vh = MIN(358.0, MAX(160.0, CGRectGetHeight(gw.bounds) - 26.0));
-        CGFloat vx = MAX(8.0, MIN(75.0, CGRectGetWidth(gw.bounds) - 323.0));
+        CGFloat vx = MAX(8.0, MIN(70.0, CGRectGetWidth(gw.bounds) - 298.0));
         CGRect box = self.menuPanel.frame;
         if (box.size.height != vh || box.origin.x != vx) {
             box.size.height = vh;
@@ -4186,13 +4188,13 @@ static void OGSInstallHooks(void) {
 
         self.floatingButton = [UIButton buttonWithType:UIButtonTypeCustom];
         self.floatingButton.frame = CGRectMake(18, 95, 48, 48);
-        self.floatingButton.backgroundColor = [UIColor colorWithRed:0.065 green:0.095 blue:0.14 alpha:0.98];
+        self.floatingButton.backgroundColor = [UIColor colorWithRed:0.105 green:0.12 blue:0.145 alpha:1.0];
         self.floatingButton.opaque = NO;
         [self.floatingButton setTitle:@"OGS" forState:UIControlStateNormal];
         self.floatingButton.titleLabel.font = [UIFont boldSystemFontOfSize:13];
-        self.floatingButton.layer.cornerRadius = 24.0;
-        self.floatingButton.layer.borderWidth = 1.5f;
-        self.floatingButton.layer.borderColor = [UIColor colorWithRed:0.26 green:0.82 blue:0.78 alpha:0.95].CGColor;
+        self.floatingButton.layer.cornerRadius = 13.0;
+        self.floatingButton.layer.borderWidth = 0.75f;
+        self.floatingButton.layer.borderColor = [UIColor colorWithWhite:0.65 alpha:0.55].CGColor;
         self.floatingButton.layer.shadowColor = UIColor.blackColor.CGColor;
         self.floatingButton.layer.shadowOpacity = 0.17;
         self.floatingButton.layer.shadowRadius = 8;
@@ -4205,53 +4207,59 @@ static void OGSInstallHooks(void) {
         CGFloat menuX = MAX(8.0, MIN(70.0, CGRectGetWidth(gw.bounds) - 298.0));
         self.menuPanel = [[UIScrollView alloc] initWithFrame:CGRectMake(menuX, 12, 290, menuViewportHeight)];
         // All controls are directly available; only compact displays scroll.
-        self.menuPanel.contentSize = CGSizeMake(290, 352);
+        self.menuPanel.contentSize = CGSizeMake(290, 392);
         self.menuPanel.alwaysBounceVertical = NO;
         self.menuPanel.showsVerticalScrollIndicator = YES;
         self.menuPanel.clipsToBounds = YES;
-        self.menuPanel.backgroundColor = [UIColor colorWithRed:0.09 green:0.09 blue:0.11 alpha:0.96];
+        self.menuPanel.backgroundColor = [UIColor colorWithRed:0.095 green:0.105 blue:0.125 alpha:0.985];
         self.menuPanel.layer.cornerRadius = 12.0;
         self.menuPanel.layer.borderWidth = 1.0f;
-        self.menuPanel.layer.borderColor = [UIColor colorWithWhite:0.45 alpha:0.65].CGColor;
+        self.menuPanel.layer.borderColor = [UIColor colorWithWhite:0.70 alpha:0.24].CGColor;
         self.menuPanel.hidden = YES;
 
         self.titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 5, 240, 18)];
-        self.titleLabel.text = @"OGS59";
+        self.titleLabel.text = @"OGS60";
         self.titleLabel.textColor = [UIColor whiteColor];
         self.titleLabel.textAlignment = NSTextAlignmentCenter;
-        self.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
+        self.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
         self.titleLabel.userInteractionEnabled = YES;
         [self.titleLabel addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(showHookDiagnostics:)]];
         [self.menuPanel addSubview:self.titleLabel];
 
         self.syncCloudButton = [self makeBtn:CGRectMake(255, 3, 27, 21)
-                                       title:@"🔄"
-                                          bg:[UIColor colorWithRed:0.18 green:0.45 blue:0.75 alpha:1.0]
+                                       title:@"↻"
+                                          bg:[UIColor colorWithRed:0.22 green:0.25 blue:0.30 alpha:1.0]
                                       action:@selector(syncCloudTapped:)];
         [self.menuPanel addSubview:self.syncCloudButton];
 
         UIView *infoBox = [[UIView alloc] initWithFrame:CGRectMake(8, 24, 274, 36)];
-        infoBox.backgroundColor = [UIColor colorWithRed:0.16 green:0.17 blue:0.20 alpha:1.0];
+        infoBox.backgroundColor = [UIColor colorWithRed:0.145 green:0.16 blue:0.19 alpha:1.0];
+        infoBox.layer.borderWidth = 0.5;
+        infoBox.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.08].CGColor;
         infoBox.layer.cornerRadius = 8.0;
 
         self.playerLabel = [[UILabel alloc] initWithFrame:CGRectMake(6, 1, 262, 17)];
         self.playerLabel.text = @"المحدد: لا يوجد لاعبين";
-        self.playerLabel.textColor = [UIColor systemYellowColor];
+        self.playerLabel.textColor = [UIColor colorWithWhite:0.94 alpha:1.0];
+        self.playerLabel.adjustsFontSizeToFitWidth = YES;
+        self.playerLabel.minimumScaleFactor = 0.78;
         self.playerLabel.textAlignment = NSTextAlignmentCenter;
         self.playerLabel.font = [UIFont boldSystemFontOfSize:12.0];
         [infoBox addSubview:self.playerLabel];
 
         self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(6, 18, 262, 16)];
         self.statusLabel.text = @"الغرفة: غير متصل";
-        self.statusLabel.textColor = [UIColor systemGreenColor];
+        self.statusLabel.textColor = [UIColor colorWithRed:0.71 green:0.77 blue:0.82 alpha:1.0];
+        self.statusLabel.adjustsFontSizeToFitWidth = YES;
+        self.statusLabel.minimumScaleFactor = 0.72;
         self.statusLabel.textAlignment = NSTextAlignmentCenter;
         self.statusLabel.font = [UIFont systemFontOfSize:10.5];
         [infoBox addSubview:self.statusLabel];
         [self.menuPanel addSubview:infoBox];
 
-        UIColor *darkGray   = [UIColor colorWithRed:0.22 green:0.23 blue:0.28 alpha:1.0];
-        UIColor *kickOrange = [UIColor colorWithRed:0.80 green:0.35 blue:0.10 alpha:1.0];
-        UIColor *hostBlue   = [UIColor colorWithRed:0.14 green:0.42 blue:0.72 alpha:1.0];
+        UIColor *darkGray   = [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
+        UIColor *kickOrange = [UIColor colorWithRed:0.35 green:0.23 blue:0.25 alpha:1.0];
+        UIColor *hostBlue   = [UIColor colorWithRed:0.24 green:0.32 blue:0.42 alpha:1.0];
 
         NSArray *teams = @[@"المحدد: مشاهد", @"المحدد: شرطة", @"المحدد: لصوص"];
         for (NSInteger i = 0; i < 3; ++i) {
@@ -4310,7 +4318,7 @@ static void OGSInstallHooks(void) {
             MAX(8.0, (CGRectGetWidth(gw.bounds)-320.0)/2.0), 67, 320, 37)];
         self.nameChangeToast.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
             UIViewAutoresizingFlexibleRightMargin;
-        self.nameChangeToast.backgroundColor = [UIColor colorWithRed:.08 green:.26 blue:.21 alpha:.94];
+        self.nameChangeToast.backgroundColor = [UIColor colorWithRed:.13 green:.15 blue:.18 alpha:.98];
         self.nameChangeToast.textColor = UIColor.whiteColor;
         self.nameChangeToast.textAlignment = NSTextAlignmentCenter;
         self.nameChangeToast.font = [UIFont boldSystemFontOfSize:11.0];
@@ -4358,29 +4366,45 @@ static void OGSInstallHooks(void) {
         [self.menuPanel addSubview:[self makeBtn:CGRectMake(195, 224, 87, 28)
             title:@"تغيير اسمي" bg:darkGray action:@selector(promptSelfNickname:)]];
 
-        self.hostLockButton = [self makeBtn:CGRectMake(148, 256, 134, 28)
+        // Personal nickname shortcuts: visible, deliberate single-tap actions.
+        // The second title stays legible even though its submitted value is a single mark.
+        NSArray<NSString *> *presetLabels = @[@"²̶²̶ᴀᴅ̶ɴ̶ᴍᴏһᴀ", @"الاسم ٢", @"؟"];
+        const CGRect presetFrames[] = {CGRectMake(8, 256, 134, 28),
+            CGRectMake(148, 256, 64, 28), CGRectMake(218, 256, 64, 28)};
+        for (NSInteger i = 0; i < 3; ++i) {
+            UIButton *preset = [self makeBtn:presetFrames[i] title:presetLabels[i]
+                bg:hostBlue action:@selector(applySelfNicknamePreset:)];
+            preset.tag = i;
+            preset.accessibilityLabel = [NSString stringWithFormat:@"الاسم الأساسي %ld", (long)i + 1];
+            [self.menuPanel addSubview:preset];
+        }
+        UIView *sectionDivider = [[UIView alloc] initWithFrame:CGRectMake(8, 289, 274, 0.5)];
+        sectionDivider.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
+        [self.menuPanel addSubview:sectionDivider];
+
+        self.hostLockButton = [self makeBtn:CGRectMake(148, 296, 134, 28)
             title:@"استعادة تلقائية: إيقاف" bg:darkGray action:@selector(toggleAutoHost:)];
         [self.menuPanel addSubview:self.hostLockButton];
-        self.antiKickLockButton = [self makeBtn:CGRectMake(8, 256, 134, 28)
+        self.antiKickLockButton = [self makeBtn:CGRectMake(8, 296, 134, 28)
             title:@"قفل البقاء: تلقائي" bg:darkGray action:@selector(toggleAntiKickHardLock:)];
         [self.menuPanel addSubview:self.antiKickLockButton];
-        self.privacyHiddenButton = [self makeBtn:CGRectMake(8, 288, 134, 28)
+        self.privacyHiddenButton = [self makeBtn:CGRectMake(8, 328, 134, 28)
             title:@"الدخول: مفتوح" bg:darkGray action:@selector(toggleRoomEntryQuick:)];
         [self.menuPanel addSubview:self.privacyHiddenButton];
-        UIColor *clockTeal = [UIColor colorWithRed:0.05 green:0.49 blue:0.52 alpha:1];
-        self.roundClockButton = [self makeBtn:CGRectMake(148, 288, 134, 28)
+        UIColor *clockTeal = [UIColor colorWithRed:0.24 green:0.32 blue:0.42 alpha:1];
+        self.roundClockButton = [self makeBtn:CGRectMake(148, 328, 134, 28)
             title:@"وقت الجولة" bg:clockTeal action:@selector(openInstantClock:)];
         self.roundClockButton.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
         self.roundClockButton.layer.cornerRadius = 9.0;
         self.roundClockButton.layer.borderWidth = 0.75;
-        self.roundClockButton.layer.borderColor = [UIColor colorWithRed:0.44 green:0.87 blue:0.82 alpha:0.65].CGColor;
+        self.roundClockButton.layer.borderColor = [UIColor colorWithRed:0.59 green:0.68 blue:0.77 alpha:0.40].CGColor;
         [self.menuPanel addSubview:self.roundClockButton];
-        self.grenade31Button = [self makeBtn:CGRectMake(8, 320, 134, 28)
+        self.grenade31Button = [self makeBtn:CGRectMake(8, 360, 134, 28)
             title:@"قنابل متجددة: إيقاف" bg:darkGray action:@selector(toggleGrenade31:)];
         [self.menuPanel addSubview:self.grenade31Button];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 320, 134, 28)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 360, 134, 28)
             title:@"سعة الروم (2–32)" bg:hostBlue action:@selector(promptRoomCapacity:)]];
-        // OGS59: no extra clock row — panel opens from the 288pt row.
+        // OGS60: same clock action; preset row shifts the room actions down.
         // The stale knife-range, chat-hook and local-ban switches are omitted;
         // none has a verified working runtime effect in the supplied trace.
 
@@ -4695,8 +4719,8 @@ static void OGSInstallHooks(void) {
     BOOL privacyReadable = OGSReadAutoRoom(&privacyRoom, &privacyLocal, &privacyMaster) &&
         OGSReadRoomPrivacy(privacyRoom, &privacyOpen, &privacyVisible);
     BOOL closedActive = privacyReadable && !privacyOpen;
-    UIColor *privacyGray = [UIColor colorWithRed:0.22 green:0.23 blue:0.28 alpha:1.0];
-    UIColor *privacyGreen = [UIColor colorWithRed:0.15 green:0.55 blue:0.25 alpha:1.0];
+    UIColor *privacyGray = [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
+    UIColor *privacyGreen = [UIColor colorWithRed:0.23 green:0.35 blue:0.33 alpha:1.0];
     if (self.privacyHiddenButton) {
         [self.privacyHiddenButton setTitle:closedActive ? @"الدخول: مغلق" : @"الدخول: مفتوح" forState:UIControlStateNormal];
         self.privacyHiddenButton.backgroundColor = closedActive ? privacyGray : privacyGreen;
@@ -4711,14 +4735,14 @@ static void OGSInstallHooks(void) {
     if (self.hostLockButton && ![self.hostLockButton.currentTitle isEqualToString:autoTitle]) {
         [self.hostLockButton setTitle:autoTitle forState:UIControlStateNormal];
         self.hostLockButton.backgroundColor = autoArmed ?
-            [UIColor colorWithRed:0.15 green:0.55 blue:0.25 alpha:1.0] :
-            [UIColor colorWithRed:0.22 green:0.23 blue:0.28 alpha:1.0];
+            [UIColor colorWithRed:0.23 green:0.35 blue:0.33 alpha:1.0] :
+            [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
     }
     // Keep the release label exact and stable; live state belongs below it.
     int32_t readPresence = __atomic_load_n(&gOGSPresenceReadOnly, __ATOMIC_ACQUIRE);
     int32_t localActor = __atomic_load_n(&gOGSPresenceActorID, __ATOMIC_ACQUIRE);
     int32_t localMaster = __atomic_load_n(&gOGSLocalMasterActorID, __ATOMIC_ACQUIRE);
-    self.titleLabel.text = @"OGS59";
+    self.titleLabel.text = @"OGS60";
     uint32_t selected = __atomic_load_n(&gOGS.selectedPeer, __ATOMIC_ACQUIRE);
 
     if (count == 0) {
@@ -5508,7 +5532,7 @@ static void OGSInstallHooks(void) {
     if (__atomic_load_n(&gOGSAutoEnabled, __ATOMIC_ACQUIRE)) {
         OGSDisarmAutoRoom();
         [s setTitle:@"استعادة تلقائية: إيقاف" forState:UIControlStateNormal];
-        s.backgroundColor = [UIColor colorWithRed:0.22 green:0.23 blue:0.28 alpha:1.0];
+        s.backgroundColor = [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
         self.statusLabel.text = @"تم إيقاف الاستعادة التلقائية";
         return;
     }
@@ -5544,7 +5568,7 @@ static void OGSInstallHooks(void) {
                 OGSArmAutoRoomBounded(verifiedRoom, verifiedLocal, verifiedMaster);
                 __atomic_fetch_add(&gOGSAutoRejoinApprovals, 1u, __ATOMIC_RELAXED);
                 [s setTitle:@"استعادة تلقائية: مفعلة 👑" forState:UIControlStateNormal];
-                s.backgroundColor = [UIColor colorWithRed:0.15 green:0.55 blue:0.25 alpha:1.0];
+                s.backgroundColor = [UIColor colorWithRed:0.23 green:0.35 blue:0.33 alpha:1.0];
                 self.statusLabel.text = verifiedLocal == verifiedMaster ?
                     @"أنت الهوست محليًا؛ مراقبة الفقدان مفعلة" :
                     @"الاستعادة التفاعلية مفعلة؛ 3 طلبات سريعة كحد أقصى، و6 بكل دقيقة";
@@ -5560,10 +5584,71 @@ static void OGSInstallHooks(void) {
     // Re-arming the same room does not reset cooldown or its 60s quota.
     OGSArmAutoRoomBounded(room, localActor, master);
     [s setTitle:@"استعادة تلقائية: مفعلة 👑" forState:UIControlStateNormal];
-    s.backgroundColor = [UIColor colorWithRed:0.15 green:0.55 blue:0.25 alpha:1.0];
+    s.backgroundColor = [UIColor colorWithRed:0.23 green:0.35 blue:0.33 alpha:1.0];
     self.statusLabel.text = master != localActor ?
         @"الاستعادة التفاعلية تنتظر حدث Photon؛ 3 طلبات سريعة، و6 بكل دقيقة" :
         @"الاستعادة التفاعلية مستمرة؛ تشترك اليدوية والتلقائية في الحد";
+}
+
+- (BOOL)queueSelfNickname:(NSString *)entry room:(uintptr_t)room actor:(int32_t)actor {
+    // Count user-perceived characters (grapheme clusters) so Arabic
+    // diacritics and joined emoji do not consume multiple character slots.
+    __block NSUInteger characterCount = 0;
+    [entry enumerateSubstringsInRange:NSMakeRange(0, entry.length)
+                              options:NSStringEnumerationByComposedCharacterSequences
+                           usingBlock:^(__unused NSString *part,
+                                        __unused NSRange partRange,
+                                        __unused NSRange enclosingRange,
+                                        BOOL *stop) {
+        ++characterCount;
+        if (characterCount > 100) *stop = YES;
+    }];
+    if (characterCount < 1 || characterCount > 100 ||
+        OGSHasForbiddenNicknameControls(entry)) {
+        self.statusLabel.text = @"الاسم من 1 إلى 100 حرف؛ يدعم الزخرفة واتجاه العربية، ويرفض رموز التحكم الخطرة";
+        return NO;
+    }
+    uintptr_t currentRoom = 0;
+    int32_t currentActor = 0, currentMaster = 0;
+    if (!OGSReadAutoRoom(&currentRoom, &currentActor, &currentMaster) ||
+        currentRoom != room || currentActor != actor) {
+        self.statusLabel.text = @"تغيرت الغرفة أو هويتك؛ افتح الخيار من جديد";
+        return NO;
+    }
+    double now = CFAbsoluteTimeGetCurrent();
+    bool busy = false, limited = false;
+    os_unfair_lock_lock(&gStateLock);
+    busy = gOGSSelfNicknamePending != nil;
+    limited = gOGSSelfNicknameLastQueuedAt > 0. &&
+              now - gOGSSelfNicknameLastQueuedAt < 10.0;
+    if (!busy && !limited) {
+        gOGSSelfNicknamePending = [entry copy];
+        gOGSSelfNicknameRoom = room;
+        gOGSSelfNicknameActor = actor;
+        gOGSSelfNicknameLastQueuedAt = now;
+    }
+    os_unfair_lock_unlock(&gStateLock);
+    if (busy || limited) {
+        self.statusLabel.text = busy ? @"انتظر تنفيذ طلب الاسم السابق" :
+                                       @"انتظر 10 ثوانٍ بين تغييرات الاسم";
+        return NO;
+    }
+    __atomic_fetch_add(&gOGSSelfNicknameQueuedCount, 1u, __ATOMIC_RELAXED);
+    self.statusLabel.text = @"الاسم في انتظار إطار Photon؛ راجع التشخيص للتأكيد المحلي";
+    return YES;
+}
+
+- (void)applySelfNicknamePreset:(UIButton *)button {
+    NSArray<NSString *> *presets = @[@"²̶²̶ᴀᴅ̶ɴ̶ᴍᴏһᴀ", @"ً", @"؟"];
+    if (button.tag < 0 || button.tag >= (NSInteger)presets.count) return;
+    uintptr_t room = 0;
+    int32_t actor = 0, master = 0;
+    if (!OGSReadAutoRoom(&room, &actor, &master) || actor <= 0) {
+        [self showQuickNotice:@"تغيير الاسم يحتاج دخول روم فعلي أولًا"];
+        return;
+    }
+    BOOL queued = [self queueSelfNickname:presets[button.tag] room:room actor:actor];
+    [self showQuickNotice:queued ? @"تم تجهيز الاسم للتغيير · بانتظار التنفيذ" : self.statusLabel.text];
 }
 
 - (void)promptSelfNickname:(UIButton *)button {
@@ -5589,50 +5674,7 @@ static void OGSInstallHooks(void) {
         style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         NSString *entry = [weakInput.text ?: @""
             stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        // Count user-perceived characters (grapheme clusters) so Arabic
-        // diacritics and joined emoji do not consume multiple character slots.
-        __block NSUInteger characterCount = 0;
-        [entry enumerateSubstringsInRange:NSMakeRange(0, entry.length)
-                                  options:NSStringEnumerationByComposedCharacterSequences
-                               usingBlock:^(__unused NSString *part,
-                                            __unused NSRange partRange,
-                                            __unused NSRange enclosingRange,
-                                            BOOL *stop) {
-            ++characterCount;
-            if (characterCount > 100) *stop = YES;
-        }];
-        if (characterCount < 1 || characterCount > 100 ||
-            OGSHasForbiddenNicknameControls(entry)) {
-            self.statusLabel.text = @"الاسم من 1 إلى 100 حرف؛ يدعم الزخرفة واتجاه العربية، ويرفض رموز التحكم الخطرة";
-            return;
-        }
-        uintptr_t currentRoom = 0;
-        int32_t currentActor = 0, currentMaster = 0;
-        if (!OGSReadAutoRoom(&currentRoom, &currentActor, &currentMaster) ||
-            currentRoom != room || currentActor != actor) {
-            self.statusLabel.text = @"تغيرت الغرفة أو هويتك؛ افتح الخيار من جديد";
-            return;
-        }
-        double now = CFAbsoluteTimeGetCurrent();
-        bool busy = false, limited = false;
-        os_unfair_lock_lock(&gStateLock);
-        busy = gOGSSelfNicknamePending != nil;
-        limited = gOGSSelfNicknameLastQueuedAt > 0. &&
-                  now - gOGSSelfNicknameLastQueuedAt < 10.0;
-        if (!busy && !limited) {
-            gOGSSelfNicknamePending = [entry copy];
-            gOGSSelfNicknameRoom = room;
-            gOGSSelfNicknameActor = actor;
-            gOGSSelfNicknameLastQueuedAt = now;
-        }
-        os_unfair_lock_unlock(&gStateLock);
-        if (busy || limited) {
-            self.statusLabel.text = busy ? @"انتظر تنفيذ طلب الاسم السابق" :
-                                           @"انتظر 10 ثوانٍ بين تغييرات الاسم";
-            return;
-        }
-        __atomic_fetch_add(&gOGSSelfNicknameQueuedCount, 1u, __ATOMIC_RELAXED);
-        self.statusLabel.text = @"الاسم في انتظار إطار Photon؛ راجع التشخيص للتأكيد المحلي";
+        [self queueSelfNickname:entry room:room actor:actor];
     }]];
     UIViewController *root = [self gameMainWindow].rootViewController;
     if (root && !root.presentedViewController)
@@ -5881,13 +5923,13 @@ static void OGSInstallHooks(void) {
         __atomic_store_n(&gOGS42KillPreDeadFlagOne, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&gOGS42KillPreDeadFlagUnknown, 0u, __ATOMIC_RELAXED);
         [s setTitle:@"درع الحماية: تجريبي ⚠️" forState:UIControlStateNormal];
-        s.backgroundColor = [UIColor colorWithRed:0.15 green:0.55 blue:0.25 alpha:1.0];
+        s.backgroundColor = [UIColor colorWithRed:0.23 green:0.35 blue:0.33 alpha:1.0];
         self.statusLabel.text = __atomic_load_n(&gOGS46ShieldRoom, __ATOMIC_ACQUIRE) ?
             @"درع الهوست مربوط بشخصيتك؛ تجريبي وغير مضمون ضد جميع المسارات" :
             @"الدرع مسلّح، وينتظر التحقق من هوست وشخصية حيّة؛ لا يمنع الضرر الآن";
     } else {
         [s setTitle:@"درع الحماية: متوقف 🛡️" forState:UIControlStateNormal];
-        s.backgroundColor = [UIColor colorWithRed:0.22 green:0.23 blue:0.28 alpha:1.0];
+        s.backgroundColor = [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
     }
 }
 
@@ -5902,13 +5944,13 @@ static void OGSInstallHooks(void) {
     __atomic_store_n(&gOGSGrenade31Enabled, next, __ATOMIC_RELEASE);
     if (!next) {
         [button setTitle:@"قنابل متجددة: إيقاف" forState:UIControlStateNormal];
-        button.backgroundColor = [UIColor colorWithRed:0.22 green:0.23 blue:0.28 alpha:1.0];
+        button.backgroundColor = [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
         self.statusLabel.text = @"OGS33: تم إيقاف تجربة القنابل";
         return;
     }
     __atomic_fetch_add(&gOGSGrenade33ArmedCount, 1u, __ATOMIC_RELAXED);
     [button setTitle:@"قنابل متجددة: مفعّل" forState:UIControlStateNormal];
-    button.backgroundColor = [UIColor colorWithRed:0.15 green:0.55 blue:0.25 alpha:1.0];
+    button.backgroundColor = [UIColor colorWithRed:0.23 green:0.35 blue:0.33 alpha:1.0];
     uint32_t fire = __atomic_load_n(&gOGSMasterCacheStatus[10], __ATOMIC_ACQUIRE);
     uint32_t shoot = __atomic_load_n(&gOGSMasterCacheStatus[11], __ATOMIC_ACQUIRE);
     self.statusLabel.text = [NSString stringWithFormat:
@@ -5921,7 +5963,7 @@ static void OGSInstallHooks(void) {
     if (next == 0u) {
         __atomic_store_n(&gKnife29Mode, 0u, __ATOMIC_RELEASE);
         [s setTitle:@"مدى السكين: إيقاف" forState:UIControlStateNormal];
-        s.backgroundColor = [UIColor colorWithRed:0.22 green:0.23 blue:0.28 alpha:1.0];
+        s.backgroundColor = [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
         self.statusLabel.text = @"توقف اختبار مدى السكين";
         return;
     }
@@ -5952,14 +5994,14 @@ static void OGSInstallHooks(void) {
     __atomic_store_n(&gKnife29Mode, next, __ATOMIC_RELEASE);
     [s setTitle:next == 1u ? @"مدى السكين: ×10" : @"مدى السكين: ×30"
        forState:UIControlStateNormal];
-    s.backgroundColor = [UIColor colorWithRed:0.15 green:0.55 blue:0.25 alpha:1.0];
+    s.backgroundColor = [UIColor colorWithRed:0.23 green:0.35 blue:0.33 alpha:1.0];
     self.statusLabel.text = @"OGS30: الاختبار مفعّل في روم مغلق ومخفي؛ لا يلزم أن تكون الهوست";
 }
 - (void)toggleKnife28:(UIButton *)s {
     if(__atomic_load_n(&gKnife28On,__ATOMIC_ACQUIRE)) {
         __atomic_store_n(&gKnife28On,0u,__ATOMIC_RELEASE);
         [s setTitle:@"مختبر السكين: إيقاف" forState:UIControlStateNormal];
-        s.backgroundColor=[UIColor colorWithRed:0.22 green:0.23 blue:0.28 alpha:1.0];
+        s.backgroundColor=[UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
         self.statusLabel.text=@"انتهت تجربة مدى السكين";return;
     }
     uintptr_t room=0;int32_t me=0,master=0;bool open=true,visible=true;
@@ -5978,7 +6020,7 @@ static void OGSInstallHooks(void) {
     os_unfair_lock_unlock(&gStateLock);
     __atomic_store_n(&gKnife28On,1u,__ATOMIC_RELEASE);
     [s setTitle:@"مختبر السكين: ×2" forState:UIControlStateNormal];
-    s.backgroundColor=[UIColor colorWithRed:0.15 green:0.55 blue:0.25 alpha:1.0];
+    s.backgroundColor=[UIColor colorWithRed:0.23 green:0.35 blue:0.33 alpha:1.0];
     self.statusLabel.text=@"اختبار ×2 لقيمة knifeRange في الروم الخاص؛ قد تؤثر على التشتت لا المسافة";
 }
 - (void)toggleMagicBullet:(UIButton *)s {
@@ -6002,11 +6044,11 @@ static void OGSInstallHooks(void) {
         __atomic_store_n(&gMagicLastOriginalDamage, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&gMagicLastArrayCount, (uintptr_t)0, __ATOMIC_RELAXED);
         [s setTitle:@"طلقة سحرية: قيد الاختبار 🔫" forState:UIControlStateNormal];
-        s.backgroundColor = [UIColor colorWithRed:0.80 green:0.35 blue:0.10 alpha:1.0];
+        s.backgroundColor = [UIColor colorWithRed:0.35 green:0.23 blue:0.25 alpha:1.0];
         self.statusLabel.text = @"اختبر إصابة فعلية: مرور / مصفوفة / تعديل";
     } else {
         [s setTitle:@"طلقة سحرية: متوقف 🔫" forState:UIControlStateNormal];
-        s.backgroundColor = [UIColor colorWithRed:0.22 green:0.23 blue:0.28 alpha:1.0];
+        s.backgroundColor = [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
     }
 }
 
@@ -6014,11 +6056,11 @@ static void OGSInstallHooks(void) {
     gOGS.antiKickHardLock = !gOGS.antiKickHardLock;
     if (gOGS.antiKickHardLock) {
         [s setTitle:@"قفل البقاء: صارم 🔒" forState:UIControlStateNormal];
-        s.backgroundColor = [UIColor colorWithRed:0.15 green:0.55 blue:0.25 alpha:1.0];
+        s.backgroundColor = [UIColor colorWithRed:0.23 green:0.35 blue:0.33 alpha:1.0];
         self.statusLabel.text = @"قفل البقاء الصارم مفعّل (أوقفه قبل الخروج)";
     } else {
         [s setTitle:@"قفل البقاء: تلقائي 🛡️" forState:UIControlStateNormal];
-        s.backgroundColor = [UIColor colorWithRed:0.22 green:0.23 blue:0.28 alpha:1.0];
+        s.backgroundColor = [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
         self.statusLabel.text = @"الحماية التلقائية ضد الطرد الشبكي نشطة";
     }
 }
@@ -6121,10 +6163,10 @@ static void OGSInstallHooks(void) {
     if (isLocked) {
         __atomic_store_n(&gOGS.forceHostReq, 1, __ATOMIC_RELEASE);
         [s setTitle:@"حظر محلي: مفعّل" forState:UIControlStateNormal];
-        s.backgroundColor = [UIColor colorWithRed:0.15 green:0.55 blue:0.25 alpha:1.0];
+        s.backgroundColor = [UIColor colorWithRed:0.23 green:0.35 blue:0.33 alpha:1.0];
     } else {
         [s setTitle:@"حظر محلي: إيقاف" forState:UIControlStateNormal];
-        s.backgroundColor = [UIColor colorWithRed:0.22 green:0.23 blue:0.28 alpha:1.0];
+        s.backgroundColor = [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
     }
     [self refreshUI];
     self.statusLabel.text = isLocked ?
