@@ -19,10 +19,21 @@ check(src.count(f'self.titleLabel.text = @"{release}";') == 2, "version labeling
 start = src.index("- (void)setupMenu {")
 end = src.index("- (void)showQuickNotice:", start)
 menu = src[start:end]
-height = 392 if release == "OGS60" else 352
+height = 340 if release == "OGS60" else 352
 check(f"self.menuPanel.contentSize = CGSizeMake(290, {height});" in menu,
       "main menu canvas must match layout")
-check("MIN(358.0, MAX(160.0" in menu, "visible viewport must remain bounded")
+if release == "OGS60":
+    check("self.menuPanel.scrollEnabled = NO;" in menu, "compact menu must not scroll")
+    check("self.menuPanel.showsVerticalScrollIndicator = NO;" in menu, "scroll indicator must be hidden")
+    check("UIEdgeInsetsInsetRect(gw.bounds, gw.safeAreaInsets)" in src and
+          "CGAffineTransformMakeScale(scale, scale)" in src, "safe-area fit missing")
+    check("CGRectMake(0, 0, 290, 340)" in src, "fit canvas mismatch")
+    check("colorWithRed:0.095 green:0.105 blue:0.125 alpha:0.985" in panel,
+          "timer panel theme mismatch")
+    check("colorWithRed:0.05 green:0.49 blue:0.52" not in panel,
+          "old teal accent remains")
+else:
+    check("MIN(358.0, MAX(160.0" in menu, "visible viewport must remain bounded")
 check("@selector(openInstantClock:)" in menu and "@selector(toggleRoomEntryQuick:)" in menu,
       "single clock CTA and one join toggle missing")
 check("@selector(promptPrivateRoundExtension:)" not in menu,
