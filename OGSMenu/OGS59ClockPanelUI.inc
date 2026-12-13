@@ -6,8 +6,8 @@
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     button.frame = frame;
     button.backgroundColor = secondary ?
-        [UIColor colorWithRed:0.15 green:0.20 blue:0.26 alpha:1.0] :
-        [UIColor colorWithRed:0.05 green:0.49 blue:0.52 alpha:1.0];
+        [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0] :
+        [UIColor colorWithRed:0.24 green:0.32 blue:0.42 alpha:1.0];
     [button setTitle:title forState:UIControlStateNormal];
     [button setTitleColor:[UIColor colorWithRed:0.95 green:0.98 blue:0.99 alpha:1]
                 forState:UIControlStateNormal];
@@ -37,10 +37,10 @@
     }
     UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(x, y, width, height)];
     panel.hidden = YES;
-    panel.backgroundColor = [UIColor colorWithRed:0.07 green:0.09 blue:0.13 alpha:0.97];
+    panel.backgroundColor = [UIColor colorWithRed:0.095 green:0.105 blue:0.125 alpha:0.985];
     panel.layer.cornerRadius = 13.0;
     panel.layer.borderWidth = 1.0;
-    panel.layer.borderColor = [UIColor colorWithRed:0.19 green:0.38 blue:0.43 alpha:0.8].CGColor;
+    panel.layer.borderColor = [UIColor colorWithWhite:0.70 alpha:0.24].CGColor;
     panel.layer.shadowColor = UIColor.blackColor.CGColor;
     panel.layer.shadowOpacity = 0.22;
     panel.layer.shadowRadius = 13.0;
@@ -55,7 +55,7 @@
 
     self.instantClockValue = [[UILabel alloc] initWithFrame:CGRectMake(114, 5, 113, 27)];
     self.instantClockValue.text = @"--:--";
-    self.instantClockValue.textColor = [UIColor colorWithRed:.40 green:.92 blue:.82 alpha:1];
+    self.instantClockValue.textColor = [UIColor colorWithRed:.88 green:.92 blue:.97 alpha:1];
     self.instantClockValue.font = [UIFont monospacedDigitSystemFontOfSize:20
                                                     weight:UIFontWeightSemibold];
     self.instantClockValue.textAlignment = NSTextAlignmentCenter;
@@ -258,8 +258,8 @@
     for (UIButton *b in self.instantClockRates) {
         const bool selected = std::fabs(rate - b.tag/10.0) < 0.02;
         b.backgroundColor = selected ?
-            [UIColor colorWithRed:0.05 green:0.49 blue:0.52 alpha:1] :
-            [UIColor colorWithRed:0.15 green:0.20 blue:0.26 alpha:1];
+            [UIColor colorWithRed:0.24 green:0.32 blue:0.42 alpha:1] :
+            [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1];
     }
     const uint32_t status = __atomic_load_n(&gOGS56RoundStatus, __ATOMIC_ACQUIRE);
     if (!masterOk) {
