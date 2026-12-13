@@ -4399,8 +4399,10 @@ static void OGSInstallHooks(void) {
         self.roundClockButton.layer.borderColor = [UIColor colorWithRed:0.59 green:0.68 blue:0.77 alpha:0.40].CGColor;
         [self.menuPanel addSubview:self.roundClockButton];
         // Nonfunctional grenade-restock button removed from the menu.
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 360, 274, 28)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 360, 134, 28)
             title:@"سعة الروم (2–32)" bg:hostBlue action:@selector(promptRoomCapacity:)]];
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 360, 134, 28)
+            title:@"كتابة رسالة" bg:darkGray action:@selector(openLocalMessageDraft:)]];
         // OGS60: same clock action; preset row shifts the room actions down.
         // The stale knife-range, chat-hook and local-ban switches are omitted;
         // none has a verified working runtime effect in the supplied trace.
@@ -6040,6 +6042,36 @@ static void OGSInstallHooks(void) {
         s.backgroundColor = [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
         self.statusLabel.text = @"الحماية التلقائية ضد الطرد الشبكي نشطة";
     }
+}
+
+// A local message composer only. No chat hooks, RPCs, or automatic sending.
+- (void)openLocalMessageDraft:(UIButton *)sender {
+    (void)sender;
+    UIViewController *root = [self gameMainWindow].rootViewController;
+    if (!root || root.presentedViewController) {
+        self.statusLabel.text = @"أغلق النافذة الحالية لكتابة الرسالة";
+        return;
+    }
+    UIAlertController *dialog = [UIAlertController
+        alertControllerWithTitle:@"كتابة رسالة"
+        message:@"اكتب رسالتك ثم انسخها والصقها في شات اللعبة. حدود الإرسال الرسمية تبقى كما هي."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"اكتب الرسالة هنا";
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+        field.textAlignment = NSTextAlignmentNatural;
+    }];
+    __weak UITextField *input = dialog.textFields.firstObject;
+    [dialog addAction:[UIAlertAction actionWithTitle:@"إلغاء"
+        style:UIAlertActionStyleCancel handler:nil]];
+    [dialog addAction:[UIAlertAction actionWithTitle:@"نسخ"
+        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        NSString *message = input.text;
+        if (!message.length) return;
+        [UIPasteboard generalPasteboard].string = message;
+        self.statusLabel.text = @"تم نسخ الرسالة؛ الصقها في شات اللعبة";
+    }]];
+    [root presentViewController:dialog animated:YES completion:nil];
 }
 
 - (void)cycleChatMode:(UIButton *)s {
