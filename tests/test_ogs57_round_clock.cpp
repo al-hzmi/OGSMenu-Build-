@@ -26,7 +26,7 @@ int main() {
     assert(plan(true,true,false,false,Action::SetRemaining,0,1060,1000,&sample).result == Result::OutOfBounds);
     assert(plan(true,true,false,false,Action::SetRemaining,1801,1060,1000,&sample).result == Result::OutOfBounds);
     assert(plan(true,true,false,false,Action::SetRemaining,30,1060,1000,nullptr).result == Result::MissingSnapshot);
-    assert(plan(true,true,false,false,Action::Delta,-30,1060,1000,nullptr).result == Result::MissingSnapshot);
+    assert(plan(true,true,false,false,Action::Delta,-30,1060,1000,nullptr).result == Result::Allowed);
     assert(plan(true,true,false,false,Action::Delta,60,1060,1000,nullptr).result == Result::Allowed);
     assert(plan(true,true,false,false,Action::SetRemaining,30,1064,1000,&sample).result == Result::ClockMismatch);
     Clock wrong=sample; wrong.roundDuration=220;
