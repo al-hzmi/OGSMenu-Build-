@@ -4156,17 +4156,28 @@ static void OGSInstallHooks(void) {
     if (!CGRectEqualToRect(self.containerView.frame, gw.bounds)) {
         self.containerView.frame = gw.bounds;
     }
-    // Resize without increasing panel content height; scrolling preserves
-    // access to the final row on iPhone landscape and compact screens.
+    // Keep a fixed logical canvas and fit the entire panel into the
+    // window's safe area. Smaller screens scale the panel, never scroll it.
     if (self.menuPanel) {
-        CGFloat vh = MIN(358.0, MAX(160.0, CGRectGetHeight(gw.bounds) - 26.0));
-        CGFloat vx = MAX(8.0, MIN(70.0, CGRectGetWidth(gw.bounds) - 298.0));
-        CGRect box = self.menuPanel.frame;
-        if (box.size.height != vh || box.origin.x != vx) {
-            box.size.height = vh;
-            box.origin.x = vx;
-            self.menuPanel.frame = box;
-        }
+        CGRect safe = UIEdgeInsetsInsetRect(gw.bounds, gw.safeAreaInsets);
+        if (CGRectGetWidth(safe) <= 16.0 || CGRectGetHeight(safe) <= 16.0)
+            safe = gw.bounds;
+        const CGFloat scale = MIN(1.0, MIN(
+            MAX(1.0, CGRectGetWidth(safe) - 16.0) / 290.0,
+            MAX(1.0, CGRectGetHeight(safe) - 16.0) / 340.0));
+        const CGFloat w = 290.0 * scale, h = 340.0 * scale;
+        const CGFloat x = MIN(MAX(CGRectGetMinX(safe) + 8.0, 70.0),
+                              CGRectGetMaxX(safe) - w - 8.0);
+        const CGFloat y = CGRectGetMidY(safe) - h / 2.0;
+        const CGRect bounds = CGRectMake(0, 0, 290, 340);
+        const CGAffineTransform fit = CGAffineTransformMakeScale(scale, scale);
+        const CGPoint center = CGPointMake(x + w / 2.0, y + h / 2.0);
+        if (!CGRectEqualToRect(self.menuPanel.bounds, bounds))
+            self.menuPanel.bounds = bounds;
+        if (!CGAffineTransformEqualToTransform(self.menuPanel.transform, fit))
+            self.menuPanel.transform = fit;
+        if (!CGPointEqualToPoint(self.menuPanel.center, center))
+            self.menuPanel.center = center;
     }
     self.containerView.hidden = NO;
     self.floatingButton.hidden = NO;
@@ -4202,13 +4213,15 @@ static void OGSInstallHooks(void) {
         [self.floatingButton addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)]];
         [self.containerView addSubview:self.floatingButton];
 
-        CGFloat menuViewportHeight = MIN(358.0, MAX(160.0, CGRectGetHeight(gw.bounds) - 26.0));
+        CGFloat menuViewportHeight = 340.0;
         CGFloat menuX = MAX(8.0, MIN(70.0, CGRectGetWidth(gw.bounds) - 298.0));
         self.menuPanel = [[UIScrollView alloc] initWithFrame:CGRectMake(menuX, 12, 290, menuViewportHeight)];
-        // All controls are directly available; only compact displays scroll.
-        self.menuPanel.contentSize = CGSizeMake(290, 392);
+        // Compact canvas: all controls stay visible without scrolling.
+        self.menuPanel.contentSize = CGSizeMake(290, 340);
+        self.menuPanel.scrollEnabled = NO;
+        self.menuPanel.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
         self.menuPanel.alwaysBounceVertical = NO;
-        self.menuPanel.showsVerticalScrollIndicator = YES;
+        self.menuPanel.showsVerticalScrollIndicator = NO;
         self.menuPanel.clipsToBounds = YES;
         self.menuPanel.backgroundColor = [UIColor colorWithRed:0.095 green:0.105 blue:0.125 alpha:0.985];
         self.menuPanel.layer.cornerRadius = 12.0;
@@ -4231,13 +4244,13 @@ static void OGSInstallHooks(void) {
                                       action:@selector(syncCloudTapped:)];
         [self.menuPanel addSubview:self.syncCloudButton];
 
-        UIView *infoBox = [[UIView alloc] initWithFrame:CGRectMake(8, 24, 274, 36)];
+        UIView *infoBox = [[UIView alloc] initWithFrame:CGRectMake(8, 23, 274, 31)];
         infoBox.backgroundColor = [UIColor colorWithRed:0.145 green:0.16 blue:0.19 alpha:1.0];
         infoBox.layer.borderWidth = 0.5;
         infoBox.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.08].CGColor;
         infoBox.layer.cornerRadius = 8.0;
 
-        self.playerLabel = [[UILabel alloc] initWithFrame:CGRectMake(6, 1, 262, 17)];
+        self.playerLabel = [[UILabel alloc] initWithFrame:CGRectMake(6, 0, 262, 16)];
         self.playerLabel.text = @"المحدد: لا يوجد لاعبين";
         self.playerLabel.textColor = [UIColor colorWithWhite:0.94 alpha:1.0];
         self.playerLabel.adjustsFontSizeToFitWidth = YES;
@@ -4246,7 +4259,7 @@ static void OGSInstallHooks(void) {
         self.playerLabel.font = [UIFont boldSystemFontOfSize:12.0];
         [infoBox addSubview:self.playerLabel];
 
-        self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(6, 18, 262, 16)];
+        self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(6, 16, 262, 15)];
         self.statusLabel.text = @"الغرفة: غير متصل";
         self.statusLabel.textColor = [UIColor colorWithRed:0.71 green:0.77 blue:0.82 alpha:1.0];
         self.statusLabel.adjustsFontSizeToFitWidth = YES;
@@ -4262,11 +4275,11 @@ static void OGSInstallHooks(void) {
 
         NSArray *teams = @[@"المحدد: مشاهد", @"المحدد: شرطة", @"المحدد: لصوص"];
         for (NSInteger i = 0; i < 3; ++i) {
-            UIButton *b = [self makeBtn:CGRectMake(8 + 93*i, 95, 88, 29)
+            UIButton *b = [self makeBtn:CGRectMake(8 + 93*i, 86, 88, 26)
                 title:teams[i] bg:hostBlue action:@selector(changeSelectedTeam:)];
             b.tag = i; [self.menuPanel addSubview:b];
         }
-        self.flightButton = [self makeBtn:CGRectMake(8, 128, 134, 28)
+        self.flightButton = [self makeBtn:CGRectMake(8, 114, 134, 26)
             title:@"الطيران: إيقاف" bg:darkGray action:@selector(toggleSelfFlight:)];
         [self.menuPanel addSubview:self.flightButton];
         // Verbose Team and gameplay status stays in tap-to-open diagnostics;
@@ -4337,39 +4350,39 @@ static void OGSInstallHooks(void) {
 
         // One-hand workflow: choose player, then choose spectator/police/thief
         // without scrolling past irrelevant debugging or unused hook buttons.
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 64, 84, 27)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 58, 84, 26)
             title:@"◀ السابق" bg:darkGray action:@selector(prevPlayer:)]];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(98, 64, 94, 27)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(98, 58, 94, 26)
             title:@"سحب الهوست 👑" bg:hostBlue action:@selector(claimHostNow:)]];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(198, 64, 84, 27)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(198, 58, 84, 26)
             title:@"التالي ▶" bg:darkGray action:@selector(nextPlayer:)]];
 
-        self.godModeButton = [self makeBtn:CGRectMake(148, 128, 134, 28)
+        self.godModeButton = [self makeBtn:CGRectMake(148, 114, 134, 26)
             title:@"الدرع: إيقاف" bg:darkGray action:@selector(toggleGodMode:)];
         [self.menuPanel addSubview:self.godModeButton];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 160, 52, 28)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 142, 52, 26)
             title:@"−" bg:darkGray action:@selector(speedDown:)]];
-        self.speedSetButton = [self makeBtn:CGRectMake(65, 160, 160, 28)
+        self.speedSetButton = [self makeBtn:CGRectMake(65, 142, 160, 26)
             title:@"السرعة: 1.0x" bg:hostBlue action:@selector(promptCustomSpeed:)];
         [self.menuPanel addSubview:self.speedSetButton];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(230, 160, 52, 28)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(230, 142, 52, 26)
             title:@"+" bg:darkGray action:@selector(speedUp:)]];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 192, 134, 28)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 170, 134, 26)
             title:@"إعطاء الهوست للمحدد 👑" bg:hostBlue action:@selector(giveHostToSelected:)]];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 192, 134, 28)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 170, 134, 26)
             title:@"طرد المحدد" bg:kickOrange action:@selector(kickSelected:)]];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 224, 87, 28)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 198, 87, 26)
             title:@"نسخ الاسم" bg:darkGray action:@selector(copySelectedName:)]];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(101, 224, 88, 28)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(101, 198, 88, 26)
             title:@"سجل الأسماء" bg:darkGray action:@selector(showSelectedNameHistory:)]];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(195, 224, 87, 28)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(195, 198, 87, 26)
             title:@"تغيير اسمي" bg:darkGray action:@selector(promptSelfNickname:)]];
 
         // Personal nickname shortcuts: visible, deliberate single-tap actions.
         // The second title stays legible even though its submitted value is a single mark.
         NSArray<NSString *> *presetLabels = @[@"²̶²̶ᴀᴅ̶ɴ̶ᴍᴏһᴀ", @"الاسم ٢", @"؟"];
-        const CGRect presetFrames[] = {CGRectMake(8, 256, 134, 28),
-            CGRectMake(148, 256, 64, 28), CGRectMake(218, 256, 64, 28)};
+        const CGRect presetFrames[] = {CGRectMake(8, 226, 134, 26),
+            CGRectMake(148, 226, 64, 26), CGRectMake(218, 226, 64, 26)};
         for (NSInteger i = 0; i < 3; ++i) {
             UIButton *preset = [self makeBtn:presetFrames[i] title:presetLabels[i]
                 bg:hostBlue action:@selector(applySelfNicknamePreset:)];
@@ -4377,21 +4390,21 @@ static void OGSInstallHooks(void) {
             preset.accessibilityLabel = [NSString stringWithFormat:@"الاسم الأساسي %ld", (long)i + 1];
             [self.menuPanel addSubview:preset];
         }
-        UIView *sectionDivider = [[UIView alloc] initWithFrame:CGRectMake(8, 289, 274, 0.5)];
+        UIView *sectionDivider = [[UIView alloc] initWithFrame:CGRectMake(8, 252, 274, 0.5)];
         sectionDivider.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
         [self.menuPanel addSubview:sectionDivider];
 
-        self.hostLockButton = [self makeBtn:CGRectMake(148, 296, 134, 28)
+        self.hostLockButton = [self makeBtn:CGRectMake(148, 254, 134, 26)
             title:@"استعادة تلقائية: إيقاف" bg:darkGray action:@selector(toggleAutoHost:)];
         [self.menuPanel addSubview:self.hostLockButton];
-        self.antiKickLockButton = [self makeBtn:CGRectMake(8, 296, 134, 28)
+        self.antiKickLockButton = [self makeBtn:CGRectMake(8, 254, 134, 26)
             title:@"قفل البقاء: تلقائي" bg:darkGray action:@selector(toggleAntiKickHardLock:)];
         [self.menuPanel addSubview:self.antiKickLockButton];
-        self.privacyHiddenButton = [self makeBtn:CGRectMake(8, 328, 134, 28)
+        self.privacyHiddenButton = [self makeBtn:CGRectMake(8, 282, 134, 26)
             title:@"الدخول: مفتوح" bg:darkGray action:@selector(toggleRoomEntryQuick:)];
         [self.menuPanel addSubview:self.privacyHiddenButton];
         UIColor *clockTeal = [UIColor colorWithRed:0.24 green:0.32 blue:0.42 alpha:1];
-        self.roundClockButton = [self makeBtn:CGRectMake(148, 328, 134, 28)
+        self.roundClockButton = [self makeBtn:CGRectMake(148, 282, 134, 26)
             title:@"وقت الجولة" bg:clockTeal action:@selector(openInstantClock:)];
         self.roundClockButton.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
         self.roundClockButton.layer.cornerRadius = 9.0;
@@ -4399,11 +4412,11 @@ static void OGSInstallHooks(void) {
         self.roundClockButton.layer.borderColor = [UIColor colorWithRed:0.59 green:0.68 blue:0.77 alpha:0.40].CGColor;
         [self.menuPanel addSubview:self.roundClockButton];
         // Nonfunctional grenade-restock button removed from the menu.
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 360, 134, 28)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 310, 134, 26)
             title:@"سعة الروم (2–32)" bg:hostBlue action:@selector(promptRoomCapacity:)]];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 360, 134, 28)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 310, 134, 26)
             title:@"كتابة رسالة" bg:darkGray action:@selector(openLocalMessageDraft:)]];
-        // OGS60: same clock action; preset row shifts the room actions down.
+        // OGS60: compact rows keep every control on the same screen.
         // The stale knife-range, chat-hook and local-ban switches are omitted;
         // none has a verified working runtime effect in the supplied trace.
 
@@ -4413,6 +4426,7 @@ static void OGSInstallHooks(void) {
         self.containerView.menuPanel = self.menuPanel;
         [gw addSubview:self.containerView];
         [gw bringSubviewToFront:self.containerView];
+        [self ensureMenuVisible];
 
         self.masterTimer = [NSTimer scheduledTimerWithTimeInterval:0.18 target:self selector:@selector(onMasterTick) userInfo:nil repeats:YES];
         self.masterTimer.tolerance = 0.03;
