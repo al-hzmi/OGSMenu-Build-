@@ -1194,7 +1194,8 @@ typedef void (*OGSRoomBoolSetterFn)(void *room, bool value, void *methodInfo);
 // acceptance is not assumed by this local action.
 static void OGSProcessRoomPrivacyOnEvent(void) {
     uint32_t mode = __atomic_exchange_n(&gOGSPrivacyPending, 0u, __ATOMIC_ACQ_REL);
-    if (mode < 1 || mode > 3) return;
+    if (mode < 1 || mode > 5) return;
+    const bool entryOnly = mode == 4u || mode == 5u;
 
     uintptr_t wantedRoom = 0;
     int32_t wantedActor = 0;
@@ -1213,12 +1214,23 @@ static void OGSProcessRoomPrivacyOnEvent(void) {
         room != wantedRoom || localActor != wantedActor ||
         localActor != masterActor ||
         !OGSReadRoomPrivacy(room, &isOpen, &isVisible) ||
-        !openSlot || !visibleSlot ||
+        !openSlot ||
         !OGSReadPointer(openSlot, &openSetter) ||
-        !OGSReadPointer(visibleSlot, &visibleSetter) ||
         !OGSIsExecutableGameAddress((uintptr_t)openSetter) ||
-        !OGSIsExecutableGameAddress((uintptr_t)visibleSetter)) {
+        (!entryOnly && (!visibleSlot ||
+          !OGSReadPointer(visibleSlot, &visibleSetter) ||
+          !OGSIsExecutableGameAddress((uintptr_t)visibleSetter)))) {
         __atomic_fetch_add(&gOGSPrivacyRejected, 1u, __ATOMIC_RELAXED);
+        return;
+    }
+
+    if (entryOnly) {
+        // OGS58: one-shot change to IsOpen, NEVER touch IsVisible.
+        // Do not arm the old closed+hidden poller; no recurring requests.
+        const bool requestedOpen = mode == 5u;
+        if (isOpen != requestedOpen)
+            ((OGSRoomBoolSetterFn)openSetter)((void *)room, requestedOpen, NULL);
+        __atomic_fetch_add(&gOGSPrivacyApplied, 1u, __ATOMIC_RELAXED);
         return;
     }
 
@@ -4189,7 +4201,7 @@ static void OGSInstallHooks(void) {
         self.menuPanel.hidden = YES;
 
         self.titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 5, 240, 18)];
-        self.titleLabel.text = @"OGS57";
+        self.titleLabel.text = @"OGS58";
         self.titleLabel.textColor = [UIColor whiteColor];
         self.titleLabel.textAlignment = NSTextAlignmentCenter;
         self.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
@@ -4338,10 +4350,10 @@ static void OGSInstallHooks(void) {
             title:@"قفل البقاء: تلقائي" bg:darkGray action:@selector(toggleAntiKickHardLock:)];
         [self.menuPanel addSubview:self.antiKickLockButton];
         self.privacyHiddenButton = [self makeBtn:CGRectMake(8, 288, 134, 28)
-            title:@"مخفي: إيقاف" bg:darkGray action:@selector(togglePrivacyHidden:)];
+            title:@"إغلاق الدخول" bg:darkGray action:@selector(closeRoomEntryOnly:)];
         [self.menuPanel addSubview:self.privacyHiddenButton];
         self.privacyClosedButton = [self makeBtn:CGRectMake(148, 288, 134, 28)
-            title:@"خاص ومغلق: إيقاف" bg:darkGray action:@selector(togglePrivacyClosed:)];
+            title:@"فتح الدخول" bg:darkGray action:@selector(openRoomEntryOnly:)];
         [self.menuPanel addSubview:self.privacyClosedButton];
         self.grenade31Button = [self makeBtn:CGRectMake(8, 320, 134, 28)
             title:@"قنابل متجددة: إيقاف" bg:darkGray action:@selector(toggleGrenade31:)];
@@ -4662,21 +4674,19 @@ static void OGSInstallHooks(void) {
     bool privacyOpen = true, privacyVisible = true;
     BOOL privacyReadable = OGSReadAutoRoom(&privacyRoom, &privacyLocal, &privacyMaster) &&
         OGSReadRoomPrivacy(privacyRoom, &privacyOpen, &privacyVisible);
-    BOOL hiddenActive = privacyReadable && !privacyVisible && privacyOpen;
-    BOOL closedActive = privacyReadable && !privacyVisible && !privacyOpen;
+    BOOL closedActive = privacyReadable && !privacyOpen;
     UIColor *privacyGray = [UIColor colorWithRed:0.22 green:0.23 blue:0.28 alpha:1.0];
     UIColor *privacyGreen = [UIColor colorWithRed:0.15 green:0.55 blue:0.25 alpha:1.0];
     if (self.privacyHiddenButton) {
-        [self.privacyHiddenButton setTitle:(hiddenActive ? @"مخفي: مفعّل" : @"مخفي: إيقاف") forState:UIControlStateNormal];
-        self.privacyHiddenButton.backgroundColor = hiddenActive ? privacyGreen : privacyGray;
+        [self.privacyHiddenButton setTitle:closedActive ? @"الدخول: مغلق" :
+             @"إغلاق الدخول" forState:UIControlStateNormal];
+        self.privacyHiddenButton.backgroundColor = closedActive ? privacyGreen : privacyGray;
     }
     if (self.privacyClosedButton) {
-        BOOL guardArmed = __atomic_load_n(&gOGSClosedGuardEnabled, __ATOMIC_ACQUIRE) != 0;
-        NSString *guardTitle = guardArmed ? (closedActive ?
-            @"حراسة الدخول: مفعلة" : @"حراسة الدخول: انتظار") :
-            (closedActive ? @"خاص ومغلق: يدوي" : @"حراسة الدخول: إيقاف");
-        [self.privacyClosedButton setTitle:guardTitle forState:UIControlStateNormal];
-        self.privacyClosedButton.backgroundColor = closedActive ? privacyGreen : privacyGray;
+        [self.privacyClosedButton setTitle:closedActive ? @"فتح الدخول" :
+             @"الدخول: مفتوح" forState:UIControlStateNormal];
+        self.privacyClosedButton.backgroundColor = !closedActive && privacyReadable ?
+             privacyGreen : privacyGray;
     }
     NSString *autoTitle = autoArmed ? @"استعادة تلقائية: مفعلة 👑" : @"استعادة تلقائية: إيقاف";
     if (self.hostLockButton && ![self.hostLockButton.currentTitle isEqualToString:autoTitle]) {
@@ -4689,7 +4699,7 @@ static void OGSInstallHooks(void) {
     int32_t readPresence = __atomic_load_n(&gOGSPresenceReadOnly, __ATOMIC_ACQUIRE);
     int32_t localActor = __atomic_load_n(&gOGSPresenceActorID, __ATOMIC_ACQUIRE);
     int32_t localMaster = __atomic_load_n(&gOGSLocalMasterActorID, __ATOMIC_ACQUIRE);
-    self.titleLabel.text = @"OGS57";
+    self.titleLabel.text = @"OGS58";
     uint32_t selected = __atomic_load_n(&gOGS.selectedPeer, __ATOMIC_ACQUIRE);
 
     if (count == 0) {
@@ -5299,6 +5309,48 @@ static void OGSInstallHooks(void) {
     uint32_t current = __atomic_load_n(&gOGS.selectedPeer, __ATOMIC_ACQUIRE);
     __atomic_store_n(&gOGS.selectedPeer, (current + snapshot.count - 1) % snapshot.count, __ATOMIC_RELEASE);
     [self refreshUI];
+}
+
+// OGS58: single explicit change in IsOpen only. Visibility remains as-is.
+// Unlike legacy "خاص ومغلق", this never queues IsVisible or activates
+// repeat-guard traffic. Friends must join before closing new entries.
+- (void)queueRoomEntryOnly:(BOOL)wantOpen {
+    uintptr_t room = 0;
+    int32_t actor = 0, master = 0;
+    bool isOpen = true, isVisible = true;
+    if (!OGSReadAutoRoom(&room, &actor, &master) ||
+        actor <= 0 || actor != master ||
+        !OGSReadRoomPrivacy(room, &isOpen, &isVisible)) {
+        [self showQuickNotice:@"تعديل دخول الروم يحتاج الهوست وغرفة مستقرة"];
+        return;
+    }
+    if (isOpen == (bool)wantOpen) {
+        [self showQuickNotice:wantOpen ? @"الروم مفتوح للدخول بالفعل" :
+                                               @"الدخول مغلق بالفعل"];
+        return;
+    }
+    os_unfair_lock_lock(&gStateLock);
+    // Turn off legacy hidden-room retry loop, if previously armed.
+    __atomic_store_n(&gOGSClosedGuardEnabled, 0u, __ATOMIC_RELEASE);
+    bool busy = __atomic_load_n(&gOGSPrivacyPending, __ATOMIC_ACQUIRE) != 0u;
+    if (!busy) {
+        gOGSPrivacyRequestedRoom = room;
+        gOGSPrivacyRequestedActor = actor;
+        __atomic_store_n(&gOGSPrivacyPending, wantOpen ? 5u : 4u,
+                         __ATOMIC_RELEASE);
+    }
+    os_unfair_lock_unlock(&gStateLock);
+    [self showQuickNotice:busy ? @"انتظر اكتمال طلب الدخول السابق" :
+        (wantOpen ? @"أُرسل طلب فتح الدخول دون تعديل الظهور" :
+                    @"أُرسل طلب إغلاق الدخول دون إخفاء الروم")];
+}
+- (void)closeRoomEntryOnly:(UIButton *)sender {
+    (void)sender;
+    [self queueRoomEntryOnly:NO];
+}
+- (void)openRoomEntryOnly:(UIButton *)sender {
+    (void)sender;
+    [self queueRoomEntryOnly:YES];
 }
 
 // UI only queues an intent. The managed Room setters execute on OnEvent.
