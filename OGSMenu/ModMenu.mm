@@ -1201,16 +1201,15 @@ typedef void (*OGSRoomBoolSetterFn)(void *room, bool value, void *methodInfo);
 // Property setter updates locally and queues Photon room properties; server
 // acceptance is not assumed by this local action.
 static void OGSProcessRoomPrivacyOnEvent(void) {
-    uint32_t mode = __atomic_exchange_n(&gOGSPrivacyPending, 0u, __ATOMIC_ACQ_REL);
-    if (mode < 1 || mode > 5) return;
-    const bool entryOnly = mode == 4u || mode == 5u;
-
     uintptr_t wantedRoom = 0;
     int32_t wantedActor = 0;
     os_unfair_lock_lock(&gStateLock);
+    uint32_t mode = __atomic_exchange_n(&gOGSPrivacyPending, 0u, __ATOMIC_ACQ_REL);
     wantedRoom = gOGSPrivacyRequestedRoom;
     wantedActor = gOGSPrivacyRequestedActor;
     os_unfair_lock_unlock(&gStateLock);
+    if (mode < 1 || mode > 5) return;
+    const bool entryOnly = mode == 4u || mode == 5u;
 
     uintptr_t room = 0;
     int32_t localActor = 0, masterActor = 0;
@@ -4261,7 +4260,7 @@ static void OGSInstallHooks(void) {
         self.menuPanel.layer.borderColor = [UIColor colorWithWhite:0.70 alpha:0.24].CGColor;
         self.menuPanel.hidden = YES;
 
-        self.titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 5, 240, 18)];
+        self.titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(42, 5, 206, 18)];
         self.titleLabel.text = @"OGS60";
         self.titleLabel.textColor = [UIColor whiteColor];
         self.titleLabel.textAlignment = NSTextAlignmentCenter;
@@ -4275,6 +4274,11 @@ static void OGSInstallHooks(void) {
                                           bg:[UIColor colorWithRed:0.22 green:0.25 blue:0.30 alpha:1.0]
                                       action:@selector(syncCloudTapped:)];
         [self.menuPanel addSubview:self.syncCloudButton];
+        UIButton *nameHistoryButton = [self makeBtn:CGRectMake(8, 3, 27, 21)
+            title:@"≡" bg:[UIColor colorWithRed:0.22 green:0.25 blue:0.30 alpha:1.0]
+            action:@selector(showSelectedNameHistory:)];
+        nameHistoryButton.accessibilityLabel = @"سجل الأسماء";
+        [self.menuPanel addSubview:nameHistoryButton];
 
         UIView *infoBox = [[UIView alloc] initWithFrame:CGRectMake(8, 23, 274, 31)];
         infoBox.backgroundColor = [UIColor colorWithRed:0.145 green:0.16 blue:0.19 alpha:1.0];
@@ -4403,11 +4407,9 @@ static void OGSInstallHooks(void) {
             title:@"إعطاء الهوست للمحدد 👑" bg:hostBlue action:@selector(giveHostToSelected:)]];
         [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 170, 134, 26)
             title:@"طرد المحدد" bg:kickOrange action:@selector(kickSelected:)]];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 198, 87, 26)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 198, 134, 26)
             title:@"نسخ الاسم" bg:darkGray action:@selector(copySelectedName:)]];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(101, 198, 88, 26)
-            title:@"سجل الأسماء" bg:darkGray action:@selector(showSelectedNameHistory:)]];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(195, 198, 87, 26)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 198, 134, 26)
             title:@"تغيير اسمي" bg:darkGray action:@selector(promptSelfNickname:)]];
 
         // Personal nickname shortcuts: visible, deliberate single-tap actions.
@@ -4433,7 +4435,7 @@ static void OGSInstallHooks(void) {
             title:@"قفل البقاء: تلقائي" bg:darkGray action:@selector(toggleAntiKickHardLock:)];
         [self.menuPanel addSubview:self.antiKickLockButton];
         self.privacyHiddenButton = [self makeBtn:CGRectMake(8, 282, 134, 26)
-            title:@"الدخول: مفتوح" bg:darkGray action:@selector(toggleRoomEntryQuick:)];
+            title:@"الروم: غير متاح" bg:darkGray action:@selector(toggleRoomEntryQuick:)];
         [self.menuPanel addSubview:self.privacyHiddenButton];
         UIColor *clockTeal = [UIColor colorWithRed:0.24 green:0.32 blue:0.42 alpha:1];
         self.roundClockButton = [self makeBtn:CGRectMake(148, 282, 134, 26)
@@ -4773,8 +4775,12 @@ static void OGSInstallHooks(void) {
     UIColor *privacyGray = [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
     UIColor *privacyGreen = [UIColor colorWithRed:0.23 green:0.35 blue:0.33 alpha:1.0];
     if (self.privacyHiddenButton) {
-        [self.privacyHiddenButton setTitle:closedActive ? @"الدخول: مغلق" : @"الدخول: مفتوح" forState:UIControlStateNormal];
-        self.privacyHiddenButton.backgroundColor = closedActive ? privacyGray : privacyGreen;
+        NSString *privacyTitle = !privacyReadable ? @"الروم: غير متاح" :
+            privacyVisible ? (privacyOpen ? @"الروم: مفتوح" : @"الروم: ظاهر ومغلق") :
+            (privacyOpen ? @"الروم: مخفي" : @"مخفي ومغلق");
+        [self.privacyHiddenButton setTitle:privacyTitle forState:UIControlStateNormal];
+        self.privacyHiddenButton.backgroundColor = !privacyReadable || !privacyOpen ? privacyGray :
+            (privacyVisible ? privacyGreen : [UIColor colorWithRed:0.24 green:0.32 blue:0.42 alpha:1.0]);
     }
     if (self.privacyClosedButton) {
         [self.privacyClosedButton setTitle:closedActive ? @"فتح الدخول" :
@@ -5448,7 +5454,20 @@ static void OGSInstallHooks(void) {
         !OGSReadRoomPrivacy(room, &open, &visible)) {
         self.statusLabel.text = @"تعديل الدخول يحتاج هوست الغرفة"; return;
     }
-    [self queueRoomEntryOnly:!open];
+    // One explicit host-authorized transition: visible/open -> hidden/open
+    // -> hidden/closed -> visible/open. Never arm recurring enforcement.
+    uint32_t nextMode = visible ? 1u : (open ? 2u : 3u);
+    os_unfair_lock_lock(&gStateLock);
+    bool busy = __atomic_load_n(&gOGSPrivacyPending, __ATOMIC_ACQUIRE) != 0u;
+    if (!busy) {
+        __atomic_store_n(&gOGSClosedGuardEnabled, 0u, __ATOMIC_RELEASE);
+        gOGSPrivacyRequestedRoom = room;
+        gOGSPrivacyRequestedActor = actor;
+        __atomic_store_n(&gOGSPrivacyPending, nextMode, __ATOMIC_RELEASE);
+    }
+    os_unfair_lock_unlock(&gStateLock);
+    [self showQuickNotice:busy ? @"انتظر اكتمال طلب الخصوصية السابق" :
+        @"تم تجهيز طلب خصوصية الروم؛ بانتظار التحديث"];
 }
 - (void)closeRoomEntryOnly:(UIButton *)sender {
     (void)sender;
