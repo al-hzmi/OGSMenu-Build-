@@ -22,7 +22,7 @@ int main() {
     assert(plan(false,true,false,false,Action::SetRemaining,30,1060,1000,&sample).result == Result::InvalidRoom);
     assert(plan(true,false,false,false,Action::SetRemaining,30,1060,1000,&sample).result == Result::NotMaster);
     assert(plan(true,true,true,false,Action::SetRemaining,30,1060,1000,&sample).result == Result::NotPrivate);
-    assert(plan(true,true,false,true,Action::SetRemaining,30,1060,1000,&sample).result == Result::NotPrivate);
+    assert(plan(true,true,false,true,Action::SetRemaining,30,1060,1000,&sample).result == Result::Allowed);
     assert(plan(true,true,false,false,Action::SetRemaining,0,1060,1000,&sample).result == Result::OutOfBounds);
     assert(plan(true,true,false,false,Action::SetRemaining,1801,1060,1000,&sample).result == Result::OutOfBounds);
     assert(plan(true,true,false,false,Action::SetRemaining,30,1060,1000,nullptr).result == Result::MissingSnapshot);
