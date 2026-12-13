@@ -14,12 +14,15 @@ def check(value, reason):
     if not value:
         raise AssertionError(reason)
 
-check(src.count('self.titleLabel.text = @"OGS59";') == 2, "version labeling")
+release = "OGS60" if 'self.titleLabel.text = @"OGS60";' in src else "OGS59"
+check(src.count(f'self.titleLabel.text = @"{release}";') == 2, "version labeling")
 start = src.index("- (void)setupMenu {")
 end = src.index("- (void)showQuickNotice:", start)
 menu = src[start:end]
-check("self.menuPanel.contentSize = CGSizeMake(290, 352);" in menu,
-      "main menu must not become taller")
+height = 392 if release == "OGS60" else 352
+check(f"self.menuPanel.contentSize = CGSizeMake(290, {height});" in menu,
+      "main menu canvas must match layout")
+check("MIN(358.0, MAX(160.0" in menu, "visible viewport must remain bounded")
 check("@selector(openInstantClock:)" in menu and "@selector(toggleRoomEntryQuick:)" in menu,
       "single clock CTA and one join toggle missing")
 check("@selector(promptPrivateRoundExtension:)" not in menu,
@@ -69,6 +72,20 @@ fixed = re.findall(r"makeBtn:CGRectMake\((\d+), (\d+), (\d+), (\d+)\)", menu)
 check(len(fixed) >= 19, "unexpected loss of visible actions")
 for row in fixed:
     x, y, w, h = map(int, row)
-    check(x >= 0 and y >= 0 and x+w <= 290 and y+h <= 352,
+    check(x >= 0 and y >= 0 and x+w <= 290 and y+h <= height,
           f"main menu action outside compact canvas: {row}")
 print(f"PASS OGS59 UI and safety invariants; {len(fixed)} fixed actions")
+
+if release == "OGS60":
+    check('@selector(applySelfNicknamePreset:)' in menu, "preset actions not wired")
+    check('@"²̶²̶ᴀᴅ̶ɴ̶ᴍᴏһᴀ", @"ً", @"؟"' in src, "exact preset codepoints changed")
+    check("[self queueSelfNickname:entry room:room actor:actor]" in src,
+          "manual nickname must share validated queue")
+    check("[self queueSelfNickname:presets[button.tag] room:room actor:actor]" in src,
+          "preset nickname must share validated queue")
+    queue = src[src.index("- (BOOL)queueSelfNickname:"):src.index("- (void)applySelfNicknamePreset:")]
+    for required in ("OGSHasForbiddenNicknameControls(entry)", "currentRoom != room",
+                     "currentActor != actor", "gOGSSelfNicknamePending != nil",
+                     "gOGSSelfNicknameLastQueuedAt < 10.0", "gOGSSelfNicknamePending = [entry copy]"):
+        check(required in queue, f"nickname guard lost: {required}")
+    print("PASS exact nickname presets and existing guard preservation")
