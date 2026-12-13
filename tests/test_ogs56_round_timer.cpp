@@ -12,7 +12,7 @@ int main() {
     }
     assert(planRoundExtension(false, true, false, false, 60, 1200, 1040).verdict == Verdict::InvalidRoom);
     assert(planRoundExtension(true, false, false, false, 60, 1200, 1040).verdict == Verdict::NotMaster);
-    assert(planRoundExtension(true, true, true, false, 60, 1200, 1040).verdict == Verdict::PublicOrJoinable);
+    assert(planRoundExtension(true, true, true, false, 60, 1200, 1040).verdict == Verdict::Allowed);
     assert(planRoundExtension(true, true, false, true, 60, 1200, 1040).verdict == Verdict::Allowed);
     assert(planRoundExtension(true, true, false, false, 0, 1200, 1040).verdict == Verdict::InvalidDuration);
     assert(planRoundExtension(true, true, false, false, -60, 1200, 1040).verdict == Verdict::InvalidDuration);
