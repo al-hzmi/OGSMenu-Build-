@@ -35,11 +35,9 @@ static bool OGS59QueueClockAction(int32_t seconds, bool absolute) {
         gOGS59QueuedTarget = seconds;
     } else {
         if (gOGS59QueuedTarget != 0) {
-            gOGS59QueuedTarget = std::max(5, std::min(1799,
-                gOGS59QueuedTarget + seconds));
+            gOGS59QueuedTarget = ogs59::changeTarget(gOGS59QueuedTarget, seconds);
         } else {
-            gOGS59QueuedDelta = std::max(-900, std::min(900,
-                gOGS59QueuedDelta + seconds));
+            gOGS59QueuedDelta = ogs59::combineShift(gOGS59QueuedDelta, seconds);
         }
     }
     __atomic_fetch_add(&gOGS59QueueCoalesced, 1u, __ATOMIC_RELAXED);
