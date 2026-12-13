@@ -918,6 +918,7 @@ static bool OGSReadAutoRoom(uintptr_t *roomOut, int32_t *localOut, int32_t *mast
 // have exactly two slots, both occupied, and retain the same local actor.
 #include "OGS56RoundTimer.inc"
 #include "OGS57ClockSampling.inc"
+#include "OGS59QuickClock.inc"
 
 static bool OGSReadTwoPlayerLabRoom(uintptr_t *roomOut, int32_t *actorOut,
                                      int32_t *masterOut, uint8_t *maxOut,
@@ -1447,6 +1448,7 @@ static void OGSProcessSpeed(void) {
 // ============================================================
 @interface OGSPassthroughContainer : UIView
 @property (weak, nonatomic) UIView *flightPad;
+@property (weak, nonatomic) UIView *roundClockPanel;
 @property (weak, nonatomic) UIButton *floatingButton;
 @property (weak, nonatomic) UIView *menuPanel;
 @end
@@ -1454,6 +1456,7 @@ static void OGSProcessSpeed(void) {
 @implementation OGSPassthroughContainer
 - (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)e {
     if (self.flightPad && !self.flightPad.hidden && [self.flightPad pointInside:[self convertPoint:p toView:self.flightPad] withEvent:e]) return YES;
+    if (self.roundClockPanel && !self.roundClockPanel.hidden && [self.roundClockPanel pointInside:[self convertPoint:p toView:self.roundClockPanel] withEvent:e]) return YES;
     if (self.floatingButton && !self.floatingButton.hidden && [self.floatingButton pointInside:[self convertPoint:p toView:self.floatingButton] withEvent:e]) return YES;
     if (self.menuPanel && !self.menuPanel.hidden && [self.menuPanel pointInside:[self convertPoint:p toView:self.menuPanel] withEvent:e]) return YES;
     return NO;
@@ -1473,6 +1476,12 @@ static void OGSProcessSpeed(void) {
 @property (strong, nonatomic) UIButton *hostLockButton;
 @property (strong, nonatomic) UIButton *privacyHiddenButton;
 @property (strong, nonatomic) UIButton *privacyClosedButton;
+@property (strong, nonatomic) UIButton *roundClockButton;
+@property (strong, nonatomic) UIView *instantClockPanel;
+@property (strong, nonatomic) UILabel *instantClockValue;
+@property (strong, nonatomic) UILabel *instantClockStatus;
+@property (strong, nonatomic) NSArray<UIButton *> *instantClockTargets;
+@property (strong, nonatomic) NSArray<UIButton *> *instantClockRates;
 @property (strong, nonatomic) UIView *flightPad;
 @property (strong, nonatomic) UIButton *flightButton;
 @property (strong, nonatomic) UIButton *receiveTeamButton;
@@ -2815,6 +2824,7 @@ static void hook_PhotonHandlerUpdate(void *self, void *method) {
         OGSProcessRoomPrivacyOnEvent();
     OGSProcessSelfNicknameOnPhotonThread();
     OGSProcessRoomCapacityOnPhotonThread();
+    OGS59DispatchQuickClockOnPhotonThread();
     OGS56ProcessRoundExtensionOnPhotonThread();
     OGS56ObserveRoundExtensionOnPhotonThread();
     OGS57RatePhotonTick();
@@ -4175,13 +4185,17 @@ static void OGSInstallHooks(void) {
 
         self.floatingButton = [UIButton buttonWithType:UIButtonTypeCustom];
         self.floatingButton.frame = CGRectMake(18, 95, 48, 48);
-        self.floatingButton.backgroundColor = [UIColor blackColor];
-        self.floatingButton.opaque = YES;
+        self.floatingButton.backgroundColor = [UIColor colorWithRed:0.065 green:0.095 blue:0.14 alpha:0.98];
+        self.floatingButton.opaque = NO;
         [self.floatingButton setTitle:@"OGS" forState:UIControlStateNormal];
         self.floatingButton.titleLabel.font = [UIFont boldSystemFontOfSize:13];
         self.floatingButton.layer.cornerRadius = 24.0;
-        self.floatingButton.layer.borderWidth = 2.0f;
-        self.floatingButton.layer.borderColor = [UIColor systemRedColor].CGColor;
+        self.floatingButton.layer.borderWidth = 1.5f;
+        self.floatingButton.layer.borderColor = [UIColor colorWithRed:0.26 green:0.82 blue:0.78 alpha:0.95].CGColor;
+        self.floatingButton.layer.shadowColor = UIColor.blackColor.CGColor;
+        self.floatingButton.layer.shadowOpacity = 0.17;
+        self.floatingButton.layer.shadowRadius = 8;
+        self.floatingButton.layer.shadowOffset = CGSizeMake(0, 3);
         [self.floatingButton addTarget:self action:@selector(toggleMenu) forControlEvents:UIControlEventTouchUpInside];
         [self.floatingButton addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)]];
         [self.containerView addSubview:self.floatingButton];
@@ -4190,7 +4204,7 @@ static void OGSInstallHooks(void) {
         CGFloat menuX = MAX(8.0, MIN(70.0, CGRectGetWidth(gw.bounds) - 298.0));
         self.menuPanel = [[UIScrollView alloc] initWithFrame:CGRectMake(menuX, 12, 290, menuViewportHeight)];
         // All controls are directly available; only compact displays scroll.
-        self.menuPanel.contentSize = CGSizeMake(290, 386);
+        self.menuPanel.contentSize = CGSizeMake(290, 352);
         self.menuPanel.alwaysBounceVertical = NO;
         self.menuPanel.showsVerticalScrollIndicator = YES;
         self.menuPanel.clipsToBounds = YES;
@@ -4201,7 +4215,7 @@ static void OGSInstallHooks(void) {
         self.menuPanel.hidden = YES;
 
         self.titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 5, 240, 18)];
-        self.titleLabel.text = @"OGS58";
+        self.titleLabel.text = @"OGS59";
         self.titleLabel.textColor = [UIColor whiteColor];
         self.titleLabel.textAlignment = NSTextAlignmentCenter;
         self.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
@@ -4350,22 +4364,27 @@ static void OGSInstallHooks(void) {
             title:@"قفل البقاء: تلقائي" bg:darkGray action:@selector(toggleAntiKickHardLock:)];
         [self.menuPanel addSubview:self.antiKickLockButton];
         self.privacyHiddenButton = [self makeBtn:CGRectMake(8, 288, 134, 28)
-            title:@"إغلاق الدخول" bg:darkGray action:@selector(closeRoomEntryOnly:)];
+            title:@"الدخول: مفتوح" bg:darkGray action:@selector(toggleRoomEntryQuick:)];
         [self.menuPanel addSubview:self.privacyHiddenButton];
-        self.privacyClosedButton = [self makeBtn:CGRectMake(148, 288, 134, 28)
-            title:@"فتح الدخول" bg:darkGray action:@selector(openRoomEntryOnly:)];
-        [self.menuPanel addSubview:self.privacyClosedButton];
+        UIColor *clockTeal = [UIColor colorWithRed:0.05 green:0.49 blue:0.52 alpha:1];
+        self.roundClockButton = [self makeBtn:CGRectMake(148, 288, 134, 28)
+            title:@"وقت الجولة" bg:clockTeal action:@selector(openInstantClock:)];
+        self.roundClockButton.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+        self.roundClockButton.layer.cornerRadius = 9.0;
+        self.roundClockButton.layer.borderWidth = 0.75;
+        self.roundClockButton.layer.borderColor = [UIColor colorWithRed:0.44 green:0.87 blue:0.82 alpha:0.65].CGColor;
+        [self.menuPanel addSubview:self.roundClockButton];
         self.grenade31Button = [self makeBtn:CGRectMake(8, 320, 134, 28)
             title:@"قنابل متجددة: إيقاف" bg:darkGray action:@selector(toggleGrenade31:)];
         [self.menuPanel addSubview:self.grenade31Button];
         [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 320, 134, 28)
             title:@"سعة الروم (2–32)" bg:hostBlue action:@selector(promptRoomCapacity:)]];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 352, 274, 28)
-            title:@"⏱ وقت الجولة — ضبط وسرعة" bg:hostBlue action:@selector(promptPrivateRoundExtension:)]];
+        // OGS59: no extra clock row — panel opens from the 288pt row.
         // The stale knife-range, chat-hook and local-ban switches are omitted;
         // none has a verified working runtime effect in the supplied trace.
 
         [self.containerView addSubview:self.menuPanel];
+        [self setupInstantClockPanel:gw];
         self.containerView.floatingButton = self.floatingButton;
         self.containerView.menuPanel = self.menuPanel;
         [gw addSubview:self.containerView];
@@ -4491,7 +4510,7 @@ static void OGSInstallHooks(void) {
 }
 
 - (void)onMasterTick {
-    [self updatePrivateRoundExtensionNotice];
+    [self refreshInstantClock];
     [self ensureMenuVisible];
     double now = CFAbsoluteTimeGetCurrent();
     os_unfair_lock_lock(&gStateLock);
@@ -4678,9 +4697,8 @@ static void OGSInstallHooks(void) {
     UIColor *privacyGray = [UIColor colorWithRed:0.22 green:0.23 blue:0.28 alpha:1.0];
     UIColor *privacyGreen = [UIColor colorWithRed:0.15 green:0.55 blue:0.25 alpha:1.0];
     if (self.privacyHiddenButton) {
-        [self.privacyHiddenButton setTitle:closedActive ? @"الدخول: مغلق" :
-             @"إغلاق الدخول" forState:UIControlStateNormal];
-        self.privacyHiddenButton.backgroundColor = closedActive ? privacyGreen : privacyGray;
+        [self.privacyHiddenButton setTitle:closedActive ? @"الدخول: مغلق" : @"الدخول: مفتوح" forState:UIControlStateNormal];
+        self.privacyHiddenButton.backgroundColor = closedActive ? privacyGray : privacyGreen;
     }
     if (self.privacyClosedButton) {
         [self.privacyClosedButton setTitle:closedActive ? @"فتح الدخول" :
@@ -4699,7 +4717,7 @@ static void OGSInstallHooks(void) {
     int32_t readPresence = __atomic_load_n(&gOGSPresenceReadOnly, __ATOMIC_ACQUIRE);
     int32_t localActor = __atomic_load_n(&gOGSPresenceActorID, __ATOMIC_ACQUIRE);
     int32_t localMaster = __atomic_load_n(&gOGSLocalMasterActorID, __ATOMIC_ACQUIRE);
-    self.titleLabel.text = @"OGS58";
+    self.titleLabel.text = @"OGS59";
     uint32_t selected = __atomic_load_n(&gOGS.selectedPeer, __ATOMIC_ACQUIRE);
 
     if (count == 0) {
@@ -5280,6 +5298,7 @@ static void OGSInstallHooks(void) {
 }
 
 - (void)toggleMenu {
+    if (self.instantClockPanel && !self.instantClockPanel.hidden) self.instantClockPanel.hidden = YES;
     self.menuPanel.hidden = !self.menuPanel.hidden;
     if (!self.menuPanel.hidden) {
         // The first tap should always reveal the player picker and team row.
@@ -5343,6 +5362,17 @@ static void OGSInstallHooks(void) {
     [self showQuickNotice:busy ? @"انتظر اكتمال طلب الدخول السابق" :
         (wantOpen ? @"أُرسل طلب فتح الدخول دون تعديل الظهور" :
                     @"أُرسل طلب إغلاق الدخول دون إخفاء الروم")];
+}
+- (void)toggleRoomEntryQuick:(UIButton *)sender {
+    (void)sender;
+    uintptr_t room = 0;
+    int32_t actor = 0, master = 0;
+    bool open = false, visible = false;
+    if (!OGSReadAutoRoom(&room, &actor, &master) || actor != master ||
+        !OGSReadRoomPrivacy(room, &open, &visible)) {
+        self.statusLabel.text = @"تعديل الدخول يحتاج هوست الغرفة"; return;
+    }
+    [self queueRoomEntryOnly:!open];
 }
 - (void)closeRoomEntryOnly:(UIButton *)sender {
     (void)sender;
@@ -6155,7 +6185,7 @@ static void OGSInstallHooks(void) {
     [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
     [rootVC presentViewController:alert animated:YES completion:nil];
 }
-#include "OGS57RoundClockUI.inc"
+#include "OGS59ClockPanelUI.inc"
 @end
 
 __attribute__((constructor))
