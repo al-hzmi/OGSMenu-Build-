@@ -29,7 +29,7 @@
         room && actor > 0 && master == actor &&
         OGSReadMemory(room + 0x38u, &isOpen, sizeof(isOpen)) &&
         OGSReadMemory(room + 0x39u, &visible, sizeof(visible)) &&
-        !isOpen && !visible;
+        !isOpen;
     if (allowed) {
         if (roomOut) *roomOut = room;
         if (actorOut) *actorOut = actor;
@@ -42,7 +42,7 @@
     uintptr_t room = 0;
     int32_t actor = 0;
     if (![self ogs57PrivateAuthority:&room actor:&actor]) {
-        [self showQuickNotice:@"يلزم أن تكون الهوست، والروم مخفيًا ومغلقًا"];
+        [self showQuickNotice:@"يلزم أن تكون الهوست والروم مغلقًا أمام الدخول الجديد"];
         return;
     }
     if (!std::isfinite(value) || (mode == 3 &&
@@ -195,7 +195,7 @@
     uintptr_t room = 0;
     int32_t actor = 0;
     if (![self ogs57PrivateAuthority:&room actor:&actor]) {
-        [self showQuickNotice:@"السرعة تتطلب هوست الروم المخفي والمغلق"]; return;
+        [self showQuickNotice:@"السرعة تتطلب هوست الروم المغلق أمام الدخول"]; return;
     }
     ogs57::Clock sample;
     if (OGS57GetSample(room, actor, &sample)) {
@@ -258,13 +258,13 @@
 - (void)promptPrivateRoundExtension:(UIButton *)sender {
     (void)sender;
     if (![self ogs57PrivateAuthority:nullptr actor:nullptr]) {
-        [self showQuickNotice:@"أنت لازم تكون الهوست والروم يكون مخفيًا ومغلقًا"];
+        [self showQuickNotice:@"لازم تكون الهوست وتغلق الدخول؛ الإخفاء غير مطلوب"];
         return;
     }
     UIViewController *root = [self gameMainWindow].rootViewController;
     if (!root || root.presentedViewController) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"التحكم بمؤقت الجولة الحقيقي"
-        message:@"غيّر الوقت الظاهر بالأعلى عند الجميع، ضمن رومك الخاص."
+        message:@"غيّر وقت الجولة عند الموجودين بالروم بعد إغلاق الدخول الجديد. لا حاجة لإخفاء الروم."
         preferredStyle:UIAlertControllerStyleActionSheet];
     [alert addAction:[UIAlertAction actionWithTitle:@"تحديد وقت متبقٍ (00:30 أو 02:00)"
         style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
