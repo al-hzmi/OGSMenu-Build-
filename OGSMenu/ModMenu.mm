@@ -1494,7 +1494,6 @@ static void OGSProcessSpeed(void) {
 @property (assign, nonatomic) uintptr_t selectionRoom51;
 @property (strong, nonatomic) UIButton *godModeButton;     // درع الحماية
 @property (strong, nonatomic) UIButton *magicBulletButton; // مدى السكين
-@property (strong, nonatomic) UIButton *grenade31Button; // قنابل متجددة
 @property (strong, nonatomic) UIButton *antiKickLockButton;
 @property (strong, nonatomic) UIButton *muteChatButton;
 @property (strong, nonatomic) UIButton *speedSetButton;
@@ -4400,7 +4399,7 @@ static void OGSInstallHooks(void) {
         self.roundClockButton.layer.borderColor = [UIColor colorWithRed:0.59 green:0.68 blue:0.77 alpha:0.40].CGColor;
         [self.menuPanel addSubview:self.roundClockButton];
         // Nonfunctional grenade-restock button removed from the menu.
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 360, 134, 28)
+        [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 360, 274, 28)
             title:@"سعة الروم (2–32)" bg:hostBlue action:@selector(promptRoomCapacity:)]];
         // OGS60: same clock action; preset row shifts the room actions down.
         // The stale knife-range, chat-hook and local-ban switches are omitted;
@@ -5797,8 +5796,7 @@ static void OGSInstallHooks(void) {
     if(target!=self.selectionActor51 || peers.roomAddress!=self.selectionRoom51)target=0;
     ogs46::training51Toggle(target);
     os_unfair_lock_lock(&ogs46::lock);bool armed=ogs46::training51.armed;os_unfair_lock_unlock(&ogs46::lock);
-    if(armed){[self.grenade31Button setTitle:@"القنابل: إيقاف" forState:UIControlStateNormal];
-        [self.magicBulletButton setTitle:@"مدى السكين: إيقاف" forState:UIControlStateNormal];}
+    if(armed){[self.magicBulletButton setTitle:@"مدى السكين: إيقاف" forState:UIControlStateNormal];}
 }
 
 - (void)changeSelectedTeam:(UIButton *)sender {
@@ -5935,26 +5933,7 @@ static void OGSInstallHooks(void) {
 // No room, privacy, player-count, host or hook-cache prerequisites for the UI.
 // Actual memory changes still validate grenade weapon, local owner, ammo,
 // and mapped writable memory to avoid corrupting unrelated weapon objects.
-- (void)toggleGrenade31:(UIButton *)button {
-    __atomic_fetch_add(&gOGSGrenade33ToggleTaps, 1u, __ATOMIC_RELAXED);
-    uint32_t wasOn = __atomic_load_n(&gOGSGrenade31Enabled, __ATOMIC_ACQUIRE);
-    uint32_t next = wasOn ? 0u : 1u;
-    __atomic_store_n(&gOGSGrenade31Enabled, next, __ATOMIC_RELEASE);
-    if (!next) {
-        [button setTitle:@"قنابل متجددة: إيقاف" forState:UIControlStateNormal];
-        button.backgroundColor = [UIColor colorWithRed:0.185 green:0.205 blue:0.24 alpha:1.0];
-        self.statusLabel.text = @"OGS33: تم إيقاف تجربة القنابل";
-        return;
-    }
-    __atomic_fetch_add(&gOGSGrenade33ArmedCount, 1u, __ATOMIC_RELAXED);
-    [button setTitle:@"قنابل متجددة: مفعّل" forState:UIControlStateNormal];
-    button.backgroundColor = [UIColor colorWithRed:0.23 green:0.35 blue:0.33 alpha:1.0];
-    uint32_t fire = __atomic_load_n(&gOGSMasterCacheStatus[10], __ATOMIC_ACQUIRE);
-    uint32_t shoot = __atomic_load_n(&gOGSMasterCacheStatus[11], __ATOMIC_ACQUIRE);
-    self.statusLabel.text = [NSString stringWithFormat:
-        @"OGS33: الزر مفعل بدون شروط روم. راقب الرمي في التشخيص (Fire2=%u Shoot=%u)",
-        fire, shoot];
-}
+
 - (void)cycleKnife29:(UIButton *)s {
     uint32_t old = __atomic_load_n(&gKnife29Mode, __ATOMIC_ACQUIRE);
     uint32_t next = old == 0u ? 1u : old == 1u ? 2u : 0u;
