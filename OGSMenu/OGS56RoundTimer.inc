@@ -1,0 +1,192 @@
+// OGS56: isolated, single-shot ROOM round-reference extension request.
+// This uses the SAME room-property key and float boxing path as
+// RoomController.ResetGameStatus in fps 3.4.0, but without restarting
+// the round, changing scores, spawning players, or editing local UI time.
+// The Photon call is scheduled ONLY on PhotonHandler.Update.
+static constexpr uintptr_t kOGS56RoomReferenceTimeKeySlot = 0x0283D950;
+static constexpr uintptr_t kOGS56HashtableClassSlot     = 0x0281A3F8;
+static constexpr uintptr_t kOGS56SystemSingleClassSlot  = 0x02815AD0;
+static constexpr uintptr_t kOGS56NewObjectRVA           = 0x01294520;
+static constexpr uintptr_t kOGS56ValueBoxRVA            = 0x01294484;
+static constexpr uintptr_t kOGS56HashtableCtorRVA       = 0x0173AEE4;
+static constexpr uintptr_t kOGS56HashtableGetRVA        = 0x0173AF94;
+static constexpr uintptr_t kOGS56HashtableSetRVA        = 0x0173B00C;
+static constexpr uintptr_t kOGS56SetRoomPropsRVA        = 0x013F2774;
+static constexpr uintptr_t kOGS56PhotonTimeRVA          = 0x013CC16C;
+static uintptr_t gOGS56RoundRoom = 0; // gStateLock
+static int32_t gOGS56RoundActor = 0;   // gStateLock
+static int32_t gOGS56AddedSeconds = 0; // gStateLock
+static double gOGS56LastQueueAt = 0.; // gStateLock
+static volatile uint32_t gOGS56RoundPending = 0;
+// 0=idle, 1=queued, 2=method called (not ACK), 3=unsafe room/client,
+// 4=missing game methods/data, 5=invalid current referenceTime,
+// 6=observed locally after reply (not evidence of remote success)
+static volatile uint32_t gOGS56RoundStatus = 0;
+static volatile uint32_t gOGS56RoundAttempts = 0;
+static volatile uint32_t gOGS56RoundRejected = 0;
+static double gOGS56ObservedReference = 0.;
+static uintptr_t gOGS56ObserveRoom = 0;
+static int32_t gOGS56ObserveActor = 0;
+static double gOGS56SentAt = 0.;
+
+typedef void *(*OGS56ObjNewFn)(void *);
+typedef void *(*OGS56ValueBoxFn)(void *, void *);
+typedef void (*OGS56TableCtorFn)(void *, const void *);
+typedef void *(*OGS56TableGetFn)(void *, void *, const void *);
+typedef void (*OGS56TableSetFn)(void *, void *, void *, const void *);
+typedef void (*OGS56SetRoomPropsFn)(void *, void *, void *, bool, const void *);
+typedef double (*OGS56NetworkTimeFn)(const void *);
+
+static bool OGS56ReadRoomRef(uintptr_t room, void *key, void *floatType,
+                            uintptr_t getItem, float *result, void **boxed = nullptr) {
+    void *table = nullptr;
+    if (!OGSReadPointer(room + 0x18u, &table) || !table) return false;
+    void *object = ((OGS56TableGetFn)getItem)(table, key, nullptr);
+    if (!object) return false;
+    void *observedType = nullptr;
+    float current = NAN;
+    if (!OGSReadPointer((uintptr_t)object, &observedType) ||
+        observedType != floatType ||
+        !OGSReadMemory((uintptr_t)object + 0x10u, &current, sizeof(current)) ||
+        !std::isfinite(current)) return false;
+    *result = current;
+    if (boxed) *boxed = object;
+    return true;
+}
+
+static void OGS56ProcessRoundExtensionOnPhotonThread(void) {
+    uintptr_t requestedRoom = 0;
+    int32_t requestedActor = 0, delta = 0;
+    os_unfair_lock_lock(&gStateLock);
+    if (__atomic_load_n(&gOGS56RoundPending, __ATOMIC_ACQUIRE)) {
+        requestedRoom = gOGS56RoundRoom;
+        requestedActor = gOGS56RoundActor;
+        delta = gOGS56AddedSeconds;
+        __atomic_store_n(&gOGS56RoundPending, 0u, __ATOMIC_RELEASE);
+    }
+    os_unfair_lock_unlock(&gStateLock);
+
+    if (!delta) return;
+    uintptr_t room = 0;
+    int32_t actor = 0, master = 0;
+    uint8_t isOpen = 1, isVisible = 1;
+    const bool roomValid = OGSReadAutoRoom(&room, &actor, &master) &&
+        room == requestedRoom && actor == requestedActor &&
+        OGSReadMemory(room + 0x38u, &isOpen, sizeof(isOpen)) &&
+        OGSReadMemory(room + 0x39u, &isVisible, sizeof(isVisible));
+    if (!roomValid || actor != master || isOpen || isVisible) {
+        __atomic_store_n(&gOGS56RoundStatus, 3u, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&gOGS56RoundRejected, 1u, __ATOMIC_RELAXED);
+        return;
+    }
+
+    // Game-version-locked symbols. Fail CLOSED if any slot or entry differs.
+    const uintptr_t objectNew = OGSResolveRVA(kOGS56NewObjectRVA);
+    const uintptr_t boxValue = OGSResolveRVA(kOGS56ValueBoxRVA);
+    const uintptr_t tableCtor = OGSResolveRVA(kOGS56HashtableCtorRVA);
+    const uintptr_t tableGet = OGSResolveRVA(kOGS56HashtableGetRVA);
+    const uintptr_t tableSet = OGSResolveRVA(kOGS56HashtableSetRVA);
+    const uintptr_t setProps = OGSResolveRVA(kOGS56SetRoomPropsRVA);
+    const uintptr_t photonTime = OGSResolveRVA(kOGS56PhotonTimeRVA);
+    void *key = nullptr, *hashtableType = nullptr, *floatType = nullptr;
+    uint32_t keyLength = 0;
+    if (!objectNew || !boxValue || !tableCtor || !tableGet ||
+        !tableSet || !setProps || !photonTime ||
+        !OGSIsExecutableGameAddress(objectNew) ||
+        !OGSIsExecutableGameAddress(boxValue) ||
+        !OGSIsExecutableGameAddress(tableCtor) ||
+        !OGSIsExecutableGameAddress(tableGet) ||
+        !OGSIsExecutableGameAddress(tableSet) ||
+        !OGSIsExecutableGameAddress(setProps) ||
+        !OGSIsExecutableGameAddress(photonTime) ||
+        !OGSReadPointer(OGSResolveRVA(kOGS56RoomReferenceTimeKeySlot), &key) ||
+        !OGSReadPointer(OGSResolveRVA(kOGS56HashtableClassSlot), &hashtableType) ||
+        !OGSReadPointer(OGSResolveRVA(kOGS56SystemSingleClassSlot), &floatType) ||
+        !key || !hashtableType || !floatType ||
+        !OGSReadMemory((uintptr_t)key + 0x10u, &keyLength, sizeof(keyLength)) ||
+        keyLength == 0u || keyLength > 64u) {
+        __atomic_store_n(&gOGS56RoundStatus, 4u, __ATOMIC_RELEASE);
+        return;
+    }
+
+    float oldReference = NAN;
+    void *expectedValue = nullptr;
+    if (!OGS56ReadRoomRef(room, key, floatType, tableGet,
+                          &oldReference, &expectedValue)) {
+        __atomic_store_n(&gOGS56RoundStatus, 5u, __ATOMIC_RELEASE);
+        return;
+    }
+    const double now = ((OGS56NetworkTimeFn)photonTime)(nullptr);
+    ogs56::RoundChange proposal = ogs56::planRoundExtension(
+        true, actor == master, isOpen != 0, isVisible != 0,
+        delta, now, oldReference);
+    if (proposal.verdict != ogs56::Verdict::Allowed) {
+        __atomic_store_n(&gOGS56RoundStatus, 5u, __ATOMIC_RELEASE);
+        return;
+    }
+
+    // Two independent Hashtables: new custom value + old expected value (CAS).
+    // The original game uses these exact classes and boxing APIs in
+    // ResetGameStatus at RVA 0x013F3C58.
+    void *nextProperties = ((OGS56ObjNewFn)objectNew)(hashtableType);
+    void *expectedProperties = ((OGS56ObjNewFn)objectNew)(hashtableType);
+    if (!nextProperties || !expectedProperties) {
+        __atomic_store_n(&gOGS56RoundStatus, 4u, __ATOMIC_RELEASE);
+        return;
+    }
+    ((OGS56TableCtorFn)tableCtor)(nextProperties, nullptr);
+    ((OGS56TableCtorFn)tableCtor)(expectedProperties, nullptr);
+    float nextFloat = proposal.newReference;
+    void *nextValue = ((OGS56ValueBoxFn)boxValue)(floatType, &nextFloat);
+    if (!nextValue) {
+        __atomic_store_n(&gOGS56RoundStatus, 4u, __ATOMIC_RELEASE);
+        return;
+    }
+    ((OGS56TableSetFn)tableSet)(nextProperties, key, nextValue, nullptr);
+    ((OGS56TableSetFn)tableSet)(expectedProperties, key, expectedValue, nullptr);
+
+    // Re-evaluate authority and room identity after allocations before send.
+    uintptr_t finalRoom = 0;
+    int32_t finalActor = 0, finalMaster = 0;
+    uint8_t finalOpen = 1, finalVisible = 1;
+    if (!OGSReadAutoRoom(&finalRoom, &finalActor, &finalMaster) ||
+        finalRoom != room || finalActor != actor || finalMaster != actor ||
+        !OGSReadMemory(room + 0x38u, &finalOpen, sizeof(finalOpen)) ||
+        !OGSReadMemory(room + 0x39u, &finalVisible, sizeof(finalVisible)) ||
+        finalOpen || finalVisible) {
+        __atomic_store_n(&gOGS56RoundStatus, 3u, __ATOMIC_RELEASE);
+        return;
+    }
+
+    ++gOGS56RoundAttempts;
+    gOGS56ObserveRoom = room;
+    gOGS56ObserveActor = actor;
+    gOGS56ObservedReference = (double)proposal.newReference;
+    gOGS56SentAt = CFAbsoluteTimeGetCurrent();
+    ((OGS56SetRoomPropsFn)setProps)((void *)room, nextProperties,
+                                    expectedProperties, false, nullptr);
+    // Method returns void. This means DISPATCHED, not successful on server.
+    __atomic_store_n(&gOGS56RoundStatus, 2u, __ATOMIC_RELEASE);
+}
+
+static void OGS56ObserveRoundExtensionOnPhotonThread(void) {
+    if (__atomic_load_n(&gOGS56RoundStatus, __ATOMIC_ACQUIRE) != 2u ||
+        gOGS56ObserveRoom == 0u || gOGS56SentAt <= 0.) return;
+    if (CFAbsoluteTimeGetCurrent() - gOGS56SentAt > 7.) return;
+
+    uintptr_t room = 0;
+    int32_t actor = 0, master = 0;
+    if (!OGSReadAutoRoom(&room, &actor, &master) ||
+        room != gOGS56ObserveRoom || actor != gOGS56ObserveActor) return;
+    const uintptr_t getItem = OGSResolveRVA(kOGS56HashtableGetRVA);
+    void *key = nullptr, *floatType = nullptr;
+    if (!getItem || !OGSIsExecutableGameAddress(getItem) ||
+        !OGSReadPointer(OGSResolveRVA(kOGS56RoomReferenceTimeKeySlot), &key) ||
+        !OGSReadPointer(OGSResolveRVA(kOGS56SystemSingleClassSlot), &floatType) ||
+        !key || !floatType) return;
+    float observed = 0.0f;
+    if (OGS56ReadRoomRef(room, key, floatType, getItem, &observed) &&
+        std::fabs((double)observed - gOGS56ObservedReference) < 0.25)
+        __atomic_store_n(&gOGS56RoundStatus, 6u, __ATOMIC_RELEASE);
+    // Local observation still does NOT prove another player's timer changed.
+}
