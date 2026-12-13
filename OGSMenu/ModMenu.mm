@@ -1,5 +1,5 @@
 #include "OGS51TrainingPolicy.h"
-#include "OGSLocalTimer.h"
+#include "OGS56RoundTimerPolicy.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <os/lock.h>
@@ -915,6 +915,8 @@ static bool OGSReadAutoRoom(uintptr_t *roomOut, int32_t *localOut, int32_t *mast
 // get_PlayerCount (RVA 0x013FD748) reads INT32 room+0x50.
 // Neither visibility nor IsOpen is relevant to this test. The room MUST
 // have exactly two slots, both occupied, and retain the same local actor.
+#include "OGS56RoundTimer.inc"
+
 static bool OGSReadTwoPlayerLabRoom(uintptr_t *roomOut, int32_t *actorOut,
                                      int32_t *masterOut, uint8_t *maxOut,
                                      int32_t *countOut) {
@@ -1427,15 +1429,10 @@ static void OGSProcessSpeed(void) {
 }
 
 // ============================================================
-// UIKit main-thread-only countdown. No native game/Photon time mutation.
-static ogstimer::Timer gOGSLocalTimer;
-static double OGSLocalTimerNow(void) { return CACurrentMediaTime(); }
-
 // MARK: - UI Forward Declarations
 // ============================================================
 @interface OGSPassthroughContainer : UIView
 @property (weak, nonatomic) UIView *flightPad;
-@property (weak, nonatomic) UIView *localTimerPanel;
 @property (weak, nonatomic) UIButton *floatingButton;
 @property (weak, nonatomic) UIView *menuPanel;
 @end
@@ -1443,7 +1440,6 @@ static double OGSLocalTimerNow(void) { return CACurrentMediaTime(); }
 @implementation OGSPassthroughContainer
 - (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)e {
     if (self.flightPad && !self.flightPad.hidden && [self.flightPad pointInside:[self convertPoint:p toView:self.flightPad] withEvent:e]) return YES;
-    if (self.localTimerPanel && !self.localTimerPanel.hidden && [self.localTimerPanel pointInside:[self convertPoint:p toView:self.localTimerPanel] withEvent:e]) return YES;
     if (self.floatingButton && !self.floatingButton.hidden && [self.floatingButton pointInside:[self convertPoint:p toView:self.floatingButton] withEvent:e]) return YES;
     if (self.menuPanel && !self.menuPanel.hidden && [self.menuPanel pointInside:[self convertPoint:p toView:self.menuPanel] withEvent:e]) return YES;
     return NO;
@@ -1465,10 +1461,6 @@ static double OGSLocalTimerNow(void) { return CACurrentMediaTime(); }
 @property (strong, nonatomic) UIButton *privacyClosedButton;
 @property (strong, nonatomic) UIView *flightPad;
 @property (strong, nonatomic) UIButton *flightButton;
-@property (strong, nonatomic) UIView *localTimerPanel;
-@property (strong, nonatomic) UIButton *localTimerValueButton;
-@property (strong, nonatomic) UIButton *localTimerRunButton;
-@property (strong, nonatomic) UIButton *localTimerRateButton;
 @property (strong, nonatomic) UIButton *receiveTeamButton;
 @property (strong, nonatomic) UILabel *training51Label;
 @property (strong, nonatomic) UILabel *training51Marker;
@@ -2809,6 +2801,8 @@ static void hook_PhotonHandlerUpdate(void *self, void *method) {
         OGSProcessRoomPrivacyOnEvent();
     OGSProcessSelfNicknameOnPhotonThread();
     OGSProcessRoomCapacityOnPhotonThread();
+    OGS56ProcessRoundExtensionOnPhotonThread();
+    OGS56ObserveRoundExtensionOnPhotonThread();
     OGSProcessHostHandoffOnPhotonThread();
     // Original-client team changes are Photon player-property operations.
     // Do not strand queued requests behind an inactive RoomController.Update.
@@ -4177,7 +4171,7 @@ static void OGSInstallHooks(void) {
         self.menuPanel.hidden = YES;
 
         self.titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 5, 240, 18)];
-        self.titleLabel.text = @"OGS55";
+        self.titleLabel.text = @"OGS56";
         self.titleLabel.textColor = [UIColor whiteColor];
         self.titleLabel.textAlignment = NSTextAlignmentCenter;
         self.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
@@ -4267,7 +4261,6 @@ static void OGSInstallHooks(void) {
         }
         [self.containerView addSubview:self.flightPad];
         self.containerView.flightPad = self.flightPad;
-        [self setupLocalTimerPanel:gw];
         self.nameChangeToast = [[UILabel alloc] initWithFrame:CGRectMake(
             MAX(8.0, (CGRectGetWidth(gw.bounds)-320.0)/2.0), 67, 320, 37)];
         self.nameChangeToast.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
@@ -4285,7 +4278,6 @@ static void OGSInstallHooks(void) {
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationWillResignActiveNotification
             object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
                 ogs46::stopFlight();
-                gOGSLocalTimer.pause(OGSLocalTimerNow());
                 ogs46::stopRemote();
                 ogs46::stop51();
             }];
@@ -4339,7 +4331,7 @@ static void OGSInstallHooks(void) {
         [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 320, 134, 28)
             title:@"سعة الروم (2–32)" bg:hostBlue action:@selector(promptRoomCapacity:)]];
         [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 352, 274, 28)
-            title:@"⏱ المؤقت المحلي" bg:hostBlue action:@selector(toggleLocalTimerPanel:)]];
+            title:@"⏱ تمديد الجولة الأصلية" bg:hostBlue action:@selector(promptPrivateRoundExtension:)]];
         // The stale knife-range, chat-hook and local-ban switches are omitted;
         // none has a verified working runtime effect in the supplied trace.
 
@@ -4469,7 +4461,7 @@ static void OGSInstallHooks(void) {
 }
 
 - (void)onMasterTick {
-    [self refreshLocalTimerDisplay];
+    [self updatePrivateRoundExtensionNotice];
     [self ensureMenuVisible];
     double now = CFAbsoluteTimeGetCurrent();
     os_unfair_lock_lock(&gStateLock);
@@ -4679,7 +4671,7 @@ static void OGSInstallHooks(void) {
     int32_t readPresence = __atomic_load_n(&gOGSPresenceReadOnly, __ATOMIC_ACQUIRE);
     int32_t localActor = __atomic_load_n(&gOGSPresenceActorID, __ATOMIC_ACQUIRE);
     int32_t localMaster = __atomic_load_n(&gOGSLocalMasterActorID, __ATOMIC_ACQUIRE);
-    self.titleLabel.text = @"OGS55";
+    self.titleLabel.text = @"OGS56";
     uint32_t selected = __atomic_load_n(&gOGS.selectedPeer, __ATOMIC_ACQUIRE);
 
     if (count == 0) {
@@ -6093,7 +6085,7 @@ static void OGSInstallHooks(void) {
     [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
     [rootVC presentViewController:alert animated:YES completion:nil];
 }
-#include "OGSLocalTimerUI.inc"
+#include "OGS56RoundTimerUI.inc"
 @end
 
 __attribute__((constructor))
