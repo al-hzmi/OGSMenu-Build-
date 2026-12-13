@@ -247,3 +247,110 @@ static void OGS56ObserveRoundExtensionOnPhotonThread(void) {
         __atomic_store_n(&gOGS56RoundStatus, 6u, __ATOMIC_RELEASE);
     // Local observation still does NOT prove another player's timer changed.
 }
+
+
+// Rate simulation for the original Photon room clock. A single shared
+// reference timestamp cannot encode a continuous multiplier for stock
+// clients; these bounded, spaced corrections only approximate x0.5/x2.
+// No background timers, no per-frame property writes, hard 24-request cap.
+static void OGS57DisableRate(void) {
+    os_unfair_lock_lock(&gStateLock);
+    gOGS57Rate = 1.0;
+    gOGS57RateAwaiting = false;
+    gOGS57RateRoom = 0;
+    gOGS57RateActor = 0;
+    os_unfair_lock_unlock(&gStateLock);
+    __atomic_fetch_add(&gOGS57RateStopped, 1u, __ATOMIC_RELAXED);
+}
+
+static void OGS57RatePhotonTick(void) {
+    double rate = 1.0, since = 0.0, last = 0.0, lastSend = 0.0;
+    uintptr_t expectedRoom = 0;
+    int32_t expectedActor = 0;
+    uint32_t attempts = 0;
+    bool awaiting = false;
+    os_unfair_lock_lock(&gStateLock);
+    rate = gOGS57Rate;
+    since = gOGS57RateEnabledAt;
+    last = gOGS57RateLastTickAt;
+    lastSend = gOGS57RateLastRequestAt;
+    expectedRoom = gOGS57RateRoom;
+    expectedActor = gOGS57RateActor;
+    attempts = gOGS57RateAttempts;
+    awaiting = gOGS57RateAwaiting;
+    os_unfair_lock_unlock(&gStateLock);
+    if (rate == 1.0) return;
+
+    const double wallNow = CFAbsoluteTimeGetCurrent();
+    uintptr_t room = 0;
+    int32_t actor = 0, master = 0;
+    uint8_t open = 1, visible = 1;
+    if (!ogs57::supportedRate(rate) || since <= 0 ||
+        wallNow < since || wallNow - since > 300.0 ||
+        attempts >= 24u ||
+        !OGSReadAutoRoom(&room, &actor, &master) ||
+        room != expectedRoom || actor != expectedActor ||
+        master != actor ||
+        !OGSReadMemory(room + 0x38u, &open, sizeof(open)) ||
+        !OGSReadMemory(room + 0x39u, &visible, sizeof(visible)) ||
+        open || visible) {
+        OGS57DisableRate();
+        return;
+    }
+    const uint32_t status = __atomic_load_n(&gOGS56RoundStatus, __ATOMIC_ACQUIRE);
+    if (awaiting) {
+        if (status == 6u) {
+            os_unfair_lock_lock(&gStateLock);
+            gOGS57RateAwaiting = false;
+            os_unfair_lock_unlock(&gStateLock);
+            return;
+        }
+        if ((lastSend > 0 && wallNow - lastSend > 8.0) ||
+            (status != 1u && status != 2u)) {
+            OGS57DisableRate();
+        }
+        return;
+    }
+    if (last <= 0.0 || wallNow < last) {
+        OGS57DisableRate();
+        return;
+    }
+    const double dt = wallNow - last;
+    if (dt < 10.0) return;
+    // No "catch-up flood" after application suspension or callback stalls.
+    if (dt > 14.0) { OGS57DisableRate(); return; }
+    const double shift = ogs57::correctionForRate(rate, dt);
+    if (!std::isfinite(shift) || std::fabs(shift) < 0.05) {
+        OGS57DisableRate(); return;
+    }
+    ogs57::Clock sample;
+    if (!OGS57GetSample(room, actor, &sample)) {
+        OGS57DisableRate(); return;
+    }
+
+    bool queued = false;
+    os_unfair_lock_lock(&gStateLock);
+    if (gOGS57Rate == rate &&
+        gOGS57RateRoom == room && gOGS57RateActor == actor &&
+        !gOGS57RateAwaiting &&
+        !__atomic_load_n(&gOGS56RoundPending, __ATOMIC_ACQUIRE)) {
+        gOGS56RoundRoom = room;
+        gOGS56RoundActor = actor;
+        gOGS56AddedSeconds = 0;
+        gOGS57ClockRequestMode = 2;
+        gOGS57ClockRequestValue = shift;
+        gOGS57ClockManualReading = 0.0;
+        gOGS57ClockQueuedAt = wallNow;
+        gOGS57RateLastTickAt = wallNow;
+        gOGS57RateLastRequestAt = wallNow;
+        ++gOGS57RateAttempts;
+        gOGS57RateAwaiting = true;
+        gOGS56LastQueueAt = wallNow;
+        __atomic_store_n(&gOGS56RoundStatus, 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gOGS56RoundPending, 1u, __ATOMIC_RELEASE);
+        queued = true;
+    }
+    os_unfair_lock_unlock(&gStateLock);
+    if (queued) __atomic_fetch_add(&gOGS57RateRequested, 1u, __ATOMIC_RELAXED);
+    else OGS57DisableRate();
+}
