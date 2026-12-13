@@ -4450,7 +4450,7 @@ static void OGSInstallHooks(void) {
             title:@"مطابقة الاسم المحدد" bg:darkGray action:@selector(pairSelectedDisplayName:)];
         pairName.titleLabel.adjustsFontSizeToFitWidth = YES;
         pairName.titleLabel.minimumScaleFactor = 0.75;
-        pairName.accessibilityHint = @"يستخدم اسمًا مميزًا بعلامة ثنائي لحسابك فقط";
+        pairName.accessibilityHint = @"يستخدم الاسم الظاهر المحدد لحسابك فقط";
         [self.menuPanel addSubview:pairName];
         [self.menuPanel addSubview:[self makeBtn:CGRectMake(212, 310, 70, 26)
             title:@"استعادة اسمي" bg:darkGray action:@selector(restorePairedDisplayName:)]];
@@ -5712,10 +5712,10 @@ static void OGSInstallHooks(void) {
         [self showQuickNotice:@"الاسم المحدد غير متاح"];
         return;
     }
-    // Distinguish the two accounts; never submit an exact impersonation.
-    NSString *paired = [visible stringByAppendingString:@" · ثنائي"];
+    // Match the visible display name without modifying account identity.
+    NSString *paired = visible;
     BOOL queued = [self queueSelfNickname:paired room:room actor:actor action:OGSNamePair];
-    [self showQuickNotice:queued ? @"تم تجهيز اسم الثنائي · بانتظار التنفيذ" : self.statusLabel.text];
+    [self showQuickNotice:queued ? @"تم تجهيز الاسم المحدد · بانتظار التنفيذ" : self.statusLabel.text];
 }
 
 - (void)restorePairedDisplayName:(UIButton *)sender {
