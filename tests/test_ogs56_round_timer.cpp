@@ -1,5 +1,6 @@
 #include "../OGSMenu/OGS56RoundTimerPolicy.h"
 #include <cassert>
+#include <initializer_list>
 #include <limits>
 #include <cmath>
 int main() {
