@@ -18,10 +18,10 @@ inline RoundChange planRoundExtension(bool roomValid, bool isMaster,
                                      float oldReference) {
     if (!roomValid) return {Verdict::InvalidRoom, 0, 0};
     if (!isMaster) return {Verdict::NotMaster, 0, 0};
-    // IsOpen=false is the gate; room visibility is intentionally irrelevant.
-    // Friends should enter first, then the host closes new joins.
+    // Room privacy and joinability are not timer permissions.
+    // The local MasterClient check remains mandatory for all requests.
+    (void)isOpen;
     (void)isVisible;
-    if (isOpen) return {Verdict::PublicOrJoinable, 0, 0};
     if (addedSeconds != 60 && addedSeconds != 180 &&
         addedSeconds != 300 && addedSeconds != 600 &&
         addedSeconds != 900) return {Verdict::InvalidDuration, 0, 0};
