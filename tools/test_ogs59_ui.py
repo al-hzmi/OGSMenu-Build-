@@ -115,3 +115,22 @@ if release == "OGS60":
     check('now - gOGSSelfNicknameLastQueuedAt < 1.0;' in queue,
           "self nickname interval must remain one second")
     print("PASS self-name UI and restore static invariants")
+
+    check('CGRectMake(8, 3, 27, 21)' in menu and
+          'nameHistoryButton.accessibilityLabel = @"سجل الأسماء";' in menu,
+          "name history must be a compact top-left shortcut")
+    check(menu.count('@selector(showSelectedNameHistory:)') == 1,
+          "duplicate history buttons")
+    check('title:@"سجل الأسماء"' not in menu, "old full-size history button remains")
+    check('CGRectMake(42, 5, 206, 18)' in menu, "header title overlaps shortcuts")
+    privacy = src[src.index("- (void)toggleRoomEntryQuick:"):src.index("- (void)closeRoomEntryOnly:")]
+    check('uint32_t nextMode = visible ? 1u : (open ? 2u : 3u);' in privacy,
+          "three-state privacy sequence missing")
+    check('actor != master' in privacy and 'OGSReadRoomPrivacy' in privacy,
+          "room settings require actual local host and readable state")
+    check('if (!busy)' in privacy and 'gOGSPrivacyPending, nextMode' in privacy,
+          "pending privacy requests must not be overwritten")
+    check('gOGSClosedGuardEnabled, 0u' in privacy,
+          "three-state control must never enable recurring enforcement")
+    print("PASS history layout and host-only room privacy static invariants")
+
