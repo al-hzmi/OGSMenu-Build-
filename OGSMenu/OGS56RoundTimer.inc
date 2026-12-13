@@ -97,12 +97,9 @@ static void OGS56ProcessRoundExtensionOnPhotonThread(void) {
     if (!delta && mode == 0) return;
     uintptr_t room = 0;
     int32_t actor = 0, master = 0;
-    uint8_t isOpen = 1, isVisible = 1;
     const bool roomValid = OGSReadAutoRoom(&room, &actor, &master) &&
-        room == requestedRoom && actor == requestedActor &&
-        OGSReadMemory(room + 0x38u, &isOpen, sizeof(isOpen)) &&
-        OGSReadMemory(room + 0x39u, &isVisible, sizeof(isVisible));
-    if (!roomValid || actor != master || isOpen) {
+        room == requestedRoom && actor == requestedActor;
+    if (!roomValid || actor != master) {
         __atomic_store_n(&gOGS56RoundStatus, 3u, __ATOMIC_RELEASE);
         __atomic_fetch_add(&gOGS56RoundRejected, 1u, __ATOMIC_RELAXED);
         return;
@@ -231,12 +228,8 @@ static void OGS56ProcessRoundExtensionOnPhotonThread(void) {
     // Re-evaluate authority and room identity after allocations before send.
     uintptr_t finalRoom = 0;
     int32_t finalActor = 0, finalMaster = 0;
-    uint8_t finalOpen = 1, finalVisible = 1;
     if (!OGSReadAutoRoom(&finalRoom, &finalActor, &finalMaster) ||
-        finalRoom != room || finalActor != actor || finalMaster != actor ||
-        !OGSReadMemory(room + 0x38u, &finalOpen, sizeof(finalOpen)) ||
-        !OGSReadMemory(room + 0x39u, &finalVisible, sizeof(finalVisible)) ||
-        finalOpen) {
+        finalRoom != room || finalActor != actor || finalMaster != actor) {
         __atomic_store_n(&gOGS56RoundStatus, 3u, __ATOMIC_RELEASE);
         return;
     }
@@ -310,16 +303,12 @@ static void OGS57RatePhotonTick(void) {
     const double wallNow = CFAbsoluteTimeGetCurrent();
     uintptr_t room = 0;
     int32_t actor = 0, master = 0;
-    uint8_t open = 1, visible = 1;
     if (!ogs57::supportedRate(rate) || since <= 0 ||
         wallNow < since || wallNow - since > 300.0 ||
         attempts >= 24u ||
         !OGSReadAutoRoom(&room, &actor, &master) ||
         room != expectedRoom || actor != expectedActor ||
-        master != actor ||
-        !OGSReadMemory(room + 0x38u, &open, sizeof(open)) ||
-        !OGSReadMemory(room + 0x39u, &visible, sizeof(visible)) ||
-        open) {
+        master != actor) {
         OGS57DisableRate();
         return;
     }
