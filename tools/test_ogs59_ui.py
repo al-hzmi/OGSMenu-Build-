@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""OGS59 native overlay and network-clock static invariants.
+No claim of runtime play testing or server-side authority."""
+from pathlib import Path
+import re
+
+src = Path("OGSMenu/ModMenu.mm").read_text(encoding="utf-8")
+panel = Path("OGSMenu/OGS59ClockPanelUI.inc").read_text(encoding="utf-8")
+quick = Path("OGSMenu/OGS59QuickClock.inc").read_text(encoding="utf-8")
+engine = Path("OGSMenu/OGS56RoundTimer.inc").read_text(encoding="utf-8")
+policy = Path("OGSMenu/OGS57RoundClockPolicy.h").read_text(encoding="utf-8")
+
+def check(value, reason):
+    if not value:
+        raise AssertionError(reason)
+
+check(src.count('self.titleLabel.text = @"OGS59";') == 2, "version labeling")
+start = src.index("- (void)setupMenu {")
+end = src.index("- (void)showQuickNotice:", start)
+menu = src[start:end]
+check("self.menuPanel.contentSize = CGSizeMake(290, 352);" in menu,
+      "main menu must not become taller")
+check("@selector(openInstantClock:)" in menu and "@selector(toggleRoomEntryQuick:)" in menu,
+      "single clock CTA and one join toggle missing")
+check("@selector(promptPrivateRoundExtension:)" not in menu,
+      "legacy multiple modal workflow still accessible")
+check("@selector(openRoomEntryOnly:)" not in menu and
+      "@selector(closeRoomEntryOnly:)" not in menu,
+      "room join control must occupy a single menu slot")
+check("self.roundClockButton.layer.cornerRadius = 9.0" in menu,
+      "premium timer CTA styling absent")
+check("setupInstantClockPanel:gw" in menu, "timer panel not created")
+check("roundClockPanel" in src and "pointInside" in src,
+      "touch-through surface must not swallow gameplay outside panel")
+check("OGS59QuickClock.inc" in src and "OGS59DispatchQuickClockOnPhotonThread();" in src,
+      "coalesced network timer not wired")
+check("#include \"OGS59ClockPanelUI.inc\"" in src,
+      "timer implementation missing")
+check("refreshInstantClock" in src, "live HUD refresh not scheduled")
+
+for forbidden in ("UIAlertController", "UITextField", "showQuickNotice",
+                  "presentViewController:", "dispatch_after", "timeScale"):
+    check(forbidden not in panel, f"timer panel contains old blocking UI: {forbidden}")
+for label in ("−5د", "−1د", "−30ث", "+30ث", "+1د", "+5د",
+              "00:30", "01:00", "02:00", "05:00", "×0.5", "×1", "×2"):
+    check(label in panel, f"missing instant timer action {label}")
+check("gOGS56RoundPending" in quick and "gOGS59QueuedDelta" in quick,
+      "tap queue must coalesce and respect the Photon callback")
+check("gOGS59LastDispatchAt >= 0.55" in quick or
+      "now - gOGS59LastDispatchAt >= 0.55" in quick,
+      "native requests must have a short anti-flood bound")
+check("OGS59QueueClockAction" in panel, "UI not linked to native clock actions")
+check("gOGS57Rate" in panel, "one tap rate controls absent")
+check("if (!roomValid || actor != master)" in engine,
+      "only room identity and host, not privacy, may gate a timer request")
+check("finalRoom != room || finalActor != actor || finalMaster != actor" in engine,
+      "must recheck host and room before property send")
+check("if (isOpen)" not in policy and "if (isOpen || isVisible)" not in policy,
+      "policy still requires closing or hiding room")
+check("OGSReadMemory(room + 0x38u" not in engine,
+      "native timer engine unexpectedly reads IsOpen")
+check("gOGSClosedGuardEnabled" not in quick and "gOGSPrivacyPending" not in quick,
+      "clock adjustments may not set room privacy flags")
+check("OGS56SetRoomPropsFn" in engine and "expectedProperties" in engine,
+      "must preserve original synchronized CAS room-property path")
+
+# Keep fixed main menu buttons inside the 352pt scroll content.
+fixed = re.findall(r"makeBtn:CGRectMake\((\d+), (\d+), (\d+), (\d+)\)", menu)
+check(len(fixed) >= 19, "unexpected loss of visible actions")
+for row in fixed:
+    x, y, w, h = map(int, row)
+    check(x >= 0 and y >= 0 and x+w <= 290 and y+h <= 352,
+          f"main menu action outside compact canvas: {row}")
+print(f"PASS OGS59 UI and safety invariants; {len(fixed)} fixed actions")
