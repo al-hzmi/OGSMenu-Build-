@@ -4414,8 +4414,6 @@ static void OGSInstallHooks(void) {
         // Nonfunctional grenade-restock button removed from the menu.
         [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 310, 134, 26)
             title:@"سعة الروم (2–32)" bg:hostBlue action:@selector(promptRoomCapacity:)]];
-        [self.menuPanel addSubview:[self makeBtn:CGRectMake(148, 310, 134, 26)
-            title:@"كتابة رسالة" bg:darkGray action:@selector(openLocalMessageDraft:)]];
         // OGS60: compact rows keep every control on the same screen.
         // The stale knife-range, chat-hook and local-ban switches are omitted;
         // none has a verified working runtime effect in the supplied trace.
