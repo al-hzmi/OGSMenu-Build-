@@ -4425,7 +4425,7 @@ static void OGSInstallHooks(void) {
     self.nameChangeToast.alpha = 1.0f;
     self.nameChangeToast.text = message;
     self.nameChangeToast.hidden = NO;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
         dispatch_get_main_queue(), ^{
             if (self.toastSequence != token) return;
             [UIView animateWithDuration:0.2 animations:^{ self.nameChangeToast.alpha = 0.0; }
