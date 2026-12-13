@@ -154,35 +154,80 @@
     [root presentViewController:alert animated:YES completion:nil];
 }
 
+- (void)ogs57EnableRate:(double)rate initialRemaining:(double)remaining {
+    uintptr_t room = 0;
+    int32_t actor = 0;
+    if (![self ogs57PrivateAuthority:&room actor:&actor] ||
+        !ogs57::supportedRate(rate) || rate == 1.0 ||
+        !std::isfinite(remaining) || remaining < 35.0 ||
+        remaining > 1799.0) {
+        [self showQuickNotice:@"وقت غير كافٍ أو لا تملك الهوست؛ اضبط وقت الجولة أولًا"];
+        return;
+    }
+    const double now = CFAbsoluteTimeGetCurrent();
+    bool cooling = false;
+    os_unfair_lock_lock(&gStateLock);
+    cooling = __atomic_load_n(&gOGS56RoundPending, __ATOMIC_ACQUIRE) ||
+        (gOGS56LastQueueAt > 0. && now - gOGS56LastQueueAt < 8.);
+    if (!cooling) {
+        gOGS57Rate = rate;
+        gOGS57RateRoom = room;
+        gOGS57RateActor = actor;
+        gOGS57RateEnabledAt = now;
+        gOGS57RateLastTickAt = now;
+        gOGS57RateLastRequestAt = 0.0;
+        gOGS57RateAttempts = 0;
+        gOGS57RateAwaiting = false;
+        gOGS57RateRemainingEstimate = remaining;
+    }
+    os_unfair_lock_unlock(&gStateLock);
+    if (cooling) { [self showQuickNotice:@"انتظر انتهاء تغيير التوقيت السابق"]; return; }
+    [self showQuickNotice:rate == 2.0 ?
+        @"تسريع ×2 تقريبي؛ تصحيح الشبكة كل 10 ثوانٍ" :
+        @"إبطاء ×0.5 تقريبي؛ تصحيح الشبكة كل 10 ثوانٍ"];
+}
 - (void)ogs57SelectRate:(double)rate {
     if (std::fabs(rate - 1.0) < 0.00001) {
         OGS57DisableRate();
-        [self showQuickNotice:@"أُوقف ضبط السرعة الدوري؛ رجع المؤقت لعدّه الطبيعي"];
+        [self showQuickNotice:@"تم إيقاف تصحيحات السرعة، وعاد عدّ الجولة الطبيعي"];
         return;
     }
     uintptr_t room = 0;
     int32_t actor = 0;
+    if (![self ogs57PrivateAuthority:&room actor:&actor]) {
+        [self showQuickNotice:@"السرعة تتطلب هوست الروم المخفي والمغلق"]; return;
+    }
     ogs57::Clock sample;
-    if (![self ogs57PrivateAuthority:&room actor:&actor] ||
-        !OGS57GetSample(room, actor, &sample)) {
-        [self showQuickNotice:@"تغيير السرعة يتطلب قراءة حيّة للمؤقت وهوست روم خاص"];
+    if (OGS57GetSample(room, actor, &sample)) {
+        [self ogs57EnableRate:rate
+              initialRemaining:(double)sample.displayedRemaining];
         return;
     }
-    if (!ogs57::supportedRate(rate)) return;
-    const double now = CFAbsoluteTimeGetCurrent();
-    os_unfair_lock_lock(&gStateLock);
-    gOGS57Rate = rate;
-    gOGS57RateRoom = room;
-    gOGS57RateActor = actor;
-    gOGS57RateEnabledAt = now;
-    gOGS57RateLastTickAt = now;
-    gOGS57RateLastRequestAt = 0.0;
-    gOGS57RateAttempts = 0;
-    gOGS57RateAwaiting = false;
-    os_unfair_lock_unlock(&gStateLock);
-    [self showQuickNotice:rate == 2.0 ?
-        @"سرعة ×2 تقريبية: تحديث مشترك كل 10 ثوانٍ" :
-        @"سرعة ×0.5 تقريبية: تحديث مشترك كل 10 ثوانٍ"];
+    // Built-in fallback: no claim that a missing Unity FixedUpdate hook
+    // measured real time. User supplies the visible green clock explicitly.
+    UIViewController *root = [self gameMainWindow].rootViewController;
+    if (!root || root.presentedViewController) {
+        [self showQuickNotice:@"أغلق النافذة ثم اضبط سرعة الجولة"]; return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"بدء سرعة الجولة"
+        message:@"تعذرت قراءة المؤقت تلقائيًا. أدخل الوقت الأخضر الظاهر بالأعلى الآن (الدقة تقريبية)."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *f) {
+        f.placeholder = @"02:57";
+        f.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"ابدأ"
+        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            NSInteger left = [self ogs57ParseTime:alert.textFields[0].text ?: @""];
+            if (left < 35) {
+                [self showQuickNotice:@"يلزم بقاء 00:35 على الأقل لتفعيل سرعة الجولة"];
+                return;
+            }
+            [self ogs57EnableRate:rate initialRemaining:(double)left];
+        }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء"
+        style:UIAlertActionStyleCancel handler:nil]];
+    [root presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)ogs57ShowRate {
