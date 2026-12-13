@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'"><title>OGS C4 — Local simulation</title><style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif}body{background:#11151d;color:#f1f4fa;margin:0;padding:24px}main{max-width:400px;margin:30px auto;border:1px solid #353d49;border-radius:18px;padding:20px;background:#1b222e}h1{font-size:21px;margin:0 0 8px}p{color:#aeb9c8;line-height:1.5}button{display:block;width:100%;padding:14px;margin:10px 0;border:1px solid #566679;background:#283849;border-radius:10px;color:white;font:inherit;font-weight:600;cursor:pointer}button:disabled{opacity:.38;cursor:default}output{display:block;padding:18px;background:#11151d;border-radius:10px;min-height:24px;font-weight:600}small{color:#aeb9c8}</style></head>
+<body><main><h1>OGS · C4 Simulation</h1><p>Standalone offline UI test. No game, device memory, or network integration.</p><output id="status" aria-live="polite">IDLE</output><button id="plant">C4 — Plant</button><button id="detonate">Detonate C4</button><button id="reset">Reset C4</button><small id="detail" aria-live="polite"></small></main>
+<script>"use strict";
+function transition(state, action){if(action==="RESET")return "IDLE";if(state==="IDLE"&&action==="PLANT")return "PLANTED";if(state==="PLANTED"&&action==="DETONATE")return "DETONATED";return state;}
+let state="IDLE";
+const plant=document.getElementById("plant"),detonate=document.getElementById("detonate"),reset=document.getElementById("reset"),status=document.getElementById("status"),detail=document.getElementById("detail");
+function render(){status.textContent=state;plant.disabled=state!=="IDLE";detonate.disabled=state!=="PLANTED";reset.disabled=state==="IDLE";detail.textContent=({IDLE:"Ready for local simulation.",PLANTED:"Virtual marker placed.",DETONATED:"Virtual event complete."})[state];}
+function apply(action){state=transition(state,action);render();}
+plant.addEventListener("click",()=>apply("PLANT"));detonate.addEventListener("click",()=>apply("DETONATE"));reset.addEventListener("click",()=>apply("RESET"));render();
+</script></body></html>
