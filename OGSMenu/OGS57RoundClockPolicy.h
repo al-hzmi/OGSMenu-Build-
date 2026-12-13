@@ -63,7 +63,10 @@ inline Proposal plan(bool validRoom, bool isMaster, bool isOpen, bool isVisible,
     p.after = currentReference;
     if (!validRoom) { p.result = Result::InvalidRoom; return p; }
     if (!isMaster) { p.result = Result::NotMaster; return p; }
-    if (isOpen || isVisible) { p.result = Result::NotPrivate; return p; }
+    // No requirement to hide the room. Only existing joined players can
+    // remain after host sets IsOpen=false.
+    (void)isVisible;
+    if (isOpen) { p.result = Result::NotPrivate; return p; }
     if (!std::isfinite(now) || now <= 0 || now > 1e8 ||
         !std::isfinite(currentReference)) {
         p.result = Result::BadTime; return p;
