@@ -65,7 +65,7 @@ check("OGS57RoundClockUI.inc" in source and "OGS56RoundTimer.inc" in source,
       "missing actual round extension handlers")
 check("OGSLocalTimerUI.inc" not in source and "gOGSLocalTimer" not in source,
       "obsolete independent timer still active")
-check("title:@\"⏱ تمديد الجولة الأصلية\"" in menu,
+check("title:@\"⏱ وقت الجولة — ضبط وسرعة\"" in menu,
       "original round clock extension control not visible")
 check("OGS56ProcessRoundExtensionOnPhotonThread();" in source,
       "Photon handler not wired")
@@ -73,7 +73,7 @@ check("OGS56ObserveRoundExtensionOnPhotonThread();" in source,
       "room property observation not wired")
 check("Room.SetCustomProperties" in roundnative or "SetRoomProps" in roundnative,
       "no room-property synchronization implementation")
-check("planRoundExtension" in roundnative, "policy not enforced")
+check("ogs57::plan(" in roundnative, "OGS57 policy not enforced")
 check("ogs57PrivateAuthority" in roundui and "master == actor" in roundui,
       "no recheck of room/host privacy in UI")
 
