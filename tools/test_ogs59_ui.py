@@ -106,7 +106,9 @@ if release == "OGS60":
     check('@selector(pairSelectedDisplayName:)' in menu, "pairing action missing")
     check('@selector(restorePairedDisplayName:)' in menu, "restore action missing")
     check('@selector(openLocalMessageDraft:)' not in menu, "removed chat action reappeared")
-    check('stringByAppendingString:@" · ثنائي"' in src, "paired names must remain distinguishable")
+    pair_action = src[src.index("- (void)pairSelectedDisplayName:"):src.index("- (void)restorePairedDisplayName:")]
+    check('NSString *paired = visible;' in pair_action, "selected display name must remain exact")
+    check('stringByAppendingString:' not in pair_action, "unexpected suffix added to selected display name")
     check('gOGSNameBeforePairRoom == room && gOGSNameBeforePairActor == actor' in src,
           "restore must remain room- and actor-bound")
     check('gOGSNameBeforePair = [beforePair copy];' in src, "original name not saved")
