@@ -5633,7 +5633,7 @@ static void OGSInstallHooks(void) {
     os_unfair_lock_lock(&gStateLock);
     busy = gOGSSelfNicknamePending != nil;
     limited = gOGSSelfNicknameLastQueuedAt > 0. &&
-              now - gOGSSelfNicknameLastQueuedAt < 2.0;
+              now - gOGSSelfNicknameLastQueuedAt < 1.0;
     if (!busy && !limited) {
         gOGSSelfNicknamePending = [entry copy];
         gOGSSelfNicknameRoom = room;
@@ -5643,7 +5643,7 @@ static void OGSInstallHooks(void) {
     os_unfair_lock_unlock(&gStateLock);
     if (busy || limited) {
         self.statusLabel.text = busy ? @"انتظر تنفيذ طلب الاسم السابق" :
-                                       @"انتظر ثانيتين بين تغييرات الاسم";
+                                       @"انتظر ثانية واحدة بين تغييرات الاسم";
         return NO;
     }
     __atomic_fetch_add(&gOGSSelfNicknameQueuedCount, 1u, __ATOMIC_RELAXED);
