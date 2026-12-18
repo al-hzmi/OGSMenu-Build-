@@ -5126,7 +5126,10 @@ static void OGSInstallHooks(void) {
     if (!self.quickChatShortcut) {
         self.quickChatShortcut = [self makeBtn:CGRectZero title:@"رسالة"
             bg:[UIColor colorWithWhite:0.12 alpha:0.90] action:@selector(openQuickChatComposer:)];
-        self.quickChatShortcut.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+        self.quickChatShortcut.titleLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightMedium];
+        self.quickChatShortcut.titleLabel.adjustsFontSizeToFitWidth = YES;
+        self.quickChatShortcut.titleLabel.minimumScaleFactor = 0.70;
+        self.quickChatShortcut.contentEdgeInsets = UIEdgeInsetsMake(0,2,0,2);
         self.quickChatGradient = [CAGradientLayer layer];
         self.quickChatGradient.colors = @[(id)[UIColor colorWithWhite:0.80 alpha:1].CGColor,
             (id)[UIColor colorWithWhite:0.54 alpha:1].CGColor,
@@ -5143,16 +5146,20 @@ static void OGSInstallHooks(void) {
         [self.quickChatShortcut removeFromSuperview];
         [window addSubview:self.quickChatShortcut];
     }
-    CGFloat w = CGRectGetWidth(b) * 0.110, h = CGRectGetHeight(b) * 0.075;
-    CGFloat x = CGRectGetMinX(b) + CGRectGetWidth(b) * 0.769;
+    // Leave the stock chat button fully available. The narrow HUD gap
+    // between the score panel (0.726) and stock chat (0.769) is intentional.
+    CGFloat hudWidth = CGRectGetWidth(b);
+    CGFloat h = CGRectGetHeight(b) * 0.075;
+    CGFloat stockLeft = CGRectGetMinX(b) + hudWidth * 0.769;
+    CGFloat gap = hudWidth * 0.004;
+    CGFloat x = MAX(CGRectGetMinX(safe), CGRectGetMinX(b) + hudWidth * 0.730);
+    CGFloat right = MIN(CGRectGetMaxX(safe), stockLeft - gap);
+    CGFloat w = MAX(0, right - x);
     CGFloat y = CGRectGetMinY(b) + CGRectGetHeight(b) * 0.014;
-    // Original chat is already at the top. Overlay its exact footprint,
-    // with a reversible original-chat option in the OGS archive menu.
-    x = MAX(CGRectGetMinX(safe), MIN(x, CGRectGetMaxX(safe) - w));
     y = MAX(CGRectGetMinY(safe), y);
     self.quickChatShortcut.frame = CGRectMake(x, y, w, h);
     self.quickChatGradient.frame = self.quickChatShortcut.bounds;
-    self.quickChatShortcut.hidden = !inRoom || CGRectGetWidth(b) <= CGRectGetHeight(b) ||
+    self.quickChatShortcut.hidden = !inRoom || w < 20 || CGRectGetWidth(b) <= CGRectGetHeight(b) ||
         OGS64ShouldHideShortcuts(room, actor) ||
         window.rootViewController.presentedViewController != nil ||
         [NSUserDefaults.standardUserDefaults boolForKey:kOGS63OriginalChatPreference];
@@ -5451,7 +5458,7 @@ static void OGSInstallHooks(void) {
                     [NSUserDefaults.standardUserDefaults setBool:!enabled forKey:kOGS63ArchivePreference];
                 }]];
             BOOL stock = [NSUserDefaults.standardUserDefaults boolForKey:kOGS63OriginalChatPreference];
-            [dialog addAction:[UIAlertAction actionWithTitle:stock ? @"إظهار اختصار الرسائل" : @"إظهار زر الشات الأصلي"
+            [dialog addAction:[UIAlertAction actionWithTitle:stock ? @"إظهار اختصار الرسائل" : @"إخفاء اختصار الرسائل"
                 style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
                     [NSUserDefaults.standardUserDefaults setBool:!stock forKey:kOGS63OriginalChatPreference];
                 }]];
