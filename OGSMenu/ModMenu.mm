@@ -1502,6 +1502,11 @@ static void OGSProcessSpeed(void) {
 @property (strong, nonatomic) UIButton *antiKickLockButton;
 @property (strong, nonatomic) UIButton *muteChatButton;
 @property (strong, nonatomic) UIButton *quickChatShortcut;
+@property (strong, nonatomic) UIButton *savedNamesShortcut;
+@property (strong, nonatomic) UIView *savedNamesPanel;
+@property (strong, nonatomic) UIButton *archiveButton;
+@property (strong, nonatomic) CAGradientLayer *quickChatGradient;
+@property (strong, nonatomic) NSArray<NSString *> *displayedSavedNames;
 @property (assign, nonatomic) uint64_t quickChatNoticeVersion;
 @property (strong, nonatomic) UIButton *speedSetButton;
 @property (strong, nonatomic) UILabel *nameChangeToast;
@@ -1525,6 +1530,10 @@ static void OGSProcessSpeed(void) {
 - (void)ensureMenuVisible;
 - (void)updateQuickChatShortcutInWindow:(UIWindow *)window;
 - (void)openQuickChatComposer:(UIButton *)sender;
+- (void)updatePersonalShortcutsInWindow:(UIWindow *)window;
+- (void)toggleSavedNames:(UIButton *)sender;
+- (void)rebuildSavedNamesPanel;
+- (void)openChatArchive:(UIButton *)sender;
 - (void)recordHijackerName:(NSString *)normName actorID:(int32_t)actID;
 - (void)fetchGitHubCloudConfigWithFeedback:(BOOL)showFeedback;
 - (BOOL)shouldAutoKickPeerWithName:(NSString *)normName actorID:(int32_t)actID;
@@ -2613,6 +2622,7 @@ static void OGSProcessRecoveryOnPhotonCallback(uint32_t observedEventCode,
 
 static void OGSRepairMasterReceiverCaches(void);
 static void OGSRepairQuickChatCache(void);
+static void OGS63RepairArchiveCache(void);
 static bool OGSIsExecutableGameAddress(uintptr_t addr);
 
 // PhotonPlayer.set_NickName (MD31598/MI28961, fps 3.4.0 RVA 0x13D753C).
@@ -2851,6 +2861,7 @@ static void hook_PhotonHandlerUpdate(void *self, void *method) {
     if (repairFrame == 1ULL || repairFrame % 120ULL == 0ULL) {
         OGSRepairMasterReceiverCaches();
         OGSRepairQuickChatCache();
+        OGS63RepairArchiveCache();
     }
     // Both callbacks may run on the same frame. Pending actions are atomically
     // consumed only once; kick executes before optional room close.
@@ -4128,7 +4139,7 @@ static void OGS62ChatUpdate(void *self, void *method) {
         }
         ((OriginalSender)OGSResolveRVA(kOGS62ChatSendEntry))(
             self, name, text, team, false, nullptr);
-        OGS62ChatNotice(@"استُدعي إرسال الشات الأصلي؛ تحقق من ظهور الرسالة");
+        // Routine send submissions are intentionally silent (OGS63).
     }
 }
 
@@ -4186,9 +4197,210 @@ static void OGS62InstallChatShortcut(void) {
     }
 }
 
+// OGS63: opt-in local archive of messages delivered to the stock chat display.
+// fps 3.4.0 metadata MD30016, token 0x06000083, four parameters.
+// Never alter, suppress, resend or capture other teams' private messages.
+static const uintptr_t kOGS63ReceiveSlot = 0x0238FD00u;
+static const uintptr_t kOGS63ReceiveEntry = 0x013A8EC0u;
+static SendChatRemoteFn gOGS63OriginalReceive = nullptr;
+static volatile uint32_t gOGS63ArchiveEnabled = 0;
+static volatile uint32_t gOGS63ArchiveInstalled = 0;
+static volatile uint32_t gOGS63ArchiveSeen = 0;
+static volatile uint32_t gOGS63ArchiveError = 0;
+static volatile uint32_t gOGS63ArchivePending = 0;
+static NSString * const kOGS63ArchivePreference = @"ogs63.localChatArchive";
+static NSString * const kOGS63OriginalChatPreference = @"ogs63.showOriginalChat";
+static NSString * const kOGS63SavedNamesKey = @"ogs63.personalSavedNames";
+
+static NSString *OGS63ReadText(void *object, int32_t maximum) {
+    if ((uintptr_t)object < 0x100000000ULL) return nil;
+    int32_t length = 0;
+    if (!OGSReadMemory((uintptr_t)object + 0x10, &length, sizeof(length)) ||
+        length <= 0 || length > maximum) return nil;
+    NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)length * sizeof(unichar)];
+    if (!OGSReadMemory((uintptr_t)object + 0x14, data.mutableBytes, data.length)) return nil;
+    return [[NSString alloc] initWithCharacters:(const unichar *)data.bytes length:(NSUInteger)length];
+}
+
+static dispatch_queue_t OGS63ArchiveQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("ogs63.local-chat-text", DISPATCH_QUEUE_SERIAL); });
+    return queue;
+}
+static NSURL *OGS63ArchiveDirectory(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *base = [[fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
+    return [base URLByAppendingPathComponent:@"OGSChatArchive" isDirectory:YES];
+}
+static void OGS63ArchiveWrite(NSString *sender, NSString *message, NSDate *date) {
+    if (!sender.length || !message.length) return;
+    uint32_t waiting = __atomic_add_fetch(&gOGS63ArchivePending, 1u, __ATOMIC_RELAXED);
+    if (waiting > 128u) {
+        __atomic_sub_fetch(&gOGS63ArchivePending, 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&gOGS63ArchiveError, 1u, __ATOMIC_RELEASE);
+        return;
+    }
+    dispatch_async(OGS63ArchiveQueue(), ^{
+        @autoreleasepool {
+            @try {
+                NSFileManager *fm = NSFileManager.defaultManager;
+                NSURL *dir = OGS63ArchiveDirectory();
+                NSError *error = nil;
+                if (!dir || ![fm createDirectoryAtURL:dir withIntermediateDirectories:YES
+                    attributes:@{NSFileProtectionKey:NSFileProtectionCompleteUntilFirstUserAuthentication}
+                    error:&error]) {
+                    __atomic_store_n(&gOGS63ArchiveError, 1u, __ATOMIC_RELEASE);
+                } else {
+                    [dir setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+                    NSDateFormatter *format = [[NSDateFormatter alloc] init];
+                    format.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+                    format.calendar = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+                    format.timeZone = NSTimeZone.localTimeZone;
+                    format.dateFormat = @"yyyy-MM-dd";
+                    NSString *day = [format stringFromDate:date];
+                    format.dateFormat = @"HH:mm:ss";
+                    NSString *stamp = [format stringFromDate:date];
+                    NSURL *url = [dir URLByAppendingPathComponent:[day stringByAppendingPathExtension:@"txt"]];
+                    NSString *line = [NSString stringWithFormat:@"[%@] %@: %@\n", stamp, sender, message];
+                    NSData *bytes = [line dataUsingEncoding:NSUTF8StringEncoding];
+                    if (!bytes) {
+                        __atomic_store_n(&gOGS63ArchiveError, 1u, __ATOMIC_RELEASE);
+                    } else {
+                        if (![fm fileExistsAtPath:url.path])
+                            [fm createFileAtPath:url.path contents:nil attributes:
+                                @{NSFileProtectionKey:NSFileProtectionCompleteUntilFirstUserAuthentication}];
+                        NSDictionary *attributes = [fm attributesOfItemAtPath:url.path error:nil];
+                        unsigned long long size = [attributes[NSFileSize] unsignedLongLongValue];
+                        if (size + bytes.length > 8ULL * 1024ULL * 1024ULL) {
+                            __atomic_store_n(&gOGS63ArchiveError, 1u, __ATOMIC_RELEASE);
+                        } else {
+                            NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:url.path];
+                            if (!file) __atomic_store_n(&gOGS63ArchiveError, 1u, __ATOMIC_RELEASE);
+                            else {
+                                @try { [file seekToEndOfFile]; [file writeData:bytes]; }
+                                @finally { [file closeFile]; }
+                            }
+                        }
+                    }
+                }
+            } @catch (__unused NSException *exception) {
+                __atomic_store_n(&gOGS63ArchiveError, 1u, __ATOMIC_RELEASE);
+            } @finally {
+                __atomic_sub_fetch(&gOGS63ArchivePending, 1u, __ATOMIC_RELAXED);
+            }
+        }
+    });
+}
+
+static void OGS63ReceiveChat(void *self, void *sender, void *message, int32_t team, bool isTeamChat, const void *method) {
+    SendChatRemoteFn original = __atomic_load_n(&gOGS63OriginalReceive, __ATOMIC_ACQUIRE);
+    if (!original) return;
+    __atomic_store_n(&gOGS63ArchiveSeen, 1u, __ATOMIC_RELEASE);
+    // With recording off, this is a strict pass-through; no string reads or file work.
+    if (!__atomic_load_n(&gOGS63ArchiveEnabled, __ATOMIC_ACQUIRE)) {
+        original(self, sender, message, team, isTeamChat, method);
+        return;
+    }
+    @autoreleasepool {
+        uintptr_t room = 0;
+        int32_t actor = 0, master = 0;
+        bool eligible = self && OGSReadAutoRoom(&room, &actor, &master);
+        // Mirror the original receiver's own team-visibility check.
+        if (eligible && isTeamChat) {
+            uintptr_t character = 0;
+            int32_t localTeam = -1;
+            eligible = OGSReadMemory((uintptr_t)self + 0x128u, &character, sizeof(character)) &&
+                character >= 0x100000000ULL &&
+                OGSReadMemory(character + 0x1B0u, &localTeam, sizeof(localTeam)) && localTeam == team;
+        }
+        NSString *name = eligible ? OGS63ReadText(sender, 4096) : nil;
+        NSString *text = eligible ? OGS63ReadText(message, 4096) : nil;
+        original(self, sender, message, team, isTeamChat, method);
+        uintptr_t afterRoom = 0;
+        int32_t afterActor = 0, afterMaster = 0;
+        if (name.length && text.length &&
+            __atomic_load_n(&gOGS63ArchiveEnabled, __ATOMIC_ACQUIRE) &&
+            OGSReadAutoRoom(&afterRoom, &afterActor, &afterMaster) &&
+            afterRoom == room && afterActor == actor)
+            OGS63ArchiveWrite(name, text, [NSDate date]);
+    }
+}
+
+static void OGS63RepairArchiveCache(void) {
+    if (!__atomic_load_n(&gOGS63ArchiveInstalled, __ATOMIC_ACQUIRE)) return;
+    uintptr_t cache = 0, klass = 0, methods = 0, metadata = 0, header = 0;
+    uint16_t count = 0; uint32_t methodsOffset = 0;
+    if (!OGSReadMemory(OGSResolveRVA(0x02813CE8u), &cache, sizeof(cache)) || !cache ||
+        !OGSReadMemory(cache + (uintptr_t)4635u * sizeof(void *), &klass, sizeof(klass)) || !klass ||
+        !OGSReadMemory(klass + 0x98, &methods, sizeof(methods)) || !methods ||
+        !OGSReadMemory(klass + 0x110, &count, sizeof(count)) || !count || count > 1024 ||
+        !OGSReadMemory(OGSResolveRVA(0x02813CD0u), &metadata, sizeof(metadata)) || !metadata ||
+        !OGSReadMemory(OGSResolveRVA(0x02813CD8u), &header, sizeof(header)) || !header ||
+        !OGSReadMemory(header + 0x30, &methodsOffset, sizeof(methodsOffset))) return;
+    uintptr_t expected = OGSResolveRVA(kOGS63ReceiveEntry);
+    uintptr_t definition = metadata + methodsOffset + (uintptr_t)30016u * 52u;
+    if (!expected) return;
+    for (uint16_t i = 0; i < count; ++i) {
+        uintptr_t info = 0, owner = 0, def = 0; uint32_t token = 0; uint8_t arity = 255;
+        if (!OGSReadMemory(methods + (uintptr_t)i * sizeof(void *), &info, sizeof(info)) ||
+            !info || !OGSReadMemory(info + 0x18, &owner, sizeof(owner)) ||
+            !OGSReadMemory(info + 0x30, &def, sizeof(def)) ||
+            !OGSReadMemory(info + 0x40, &token, sizeof(token)) ||
+            !OGSReadMemory(info + 0x4A, &arity, sizeof(arity)) ||
+            owner != klass || def != definition || token != 0x06000083u || arity != 4) continue;
+        if (!OGSIsWritableMappedSlot(info)) return;
+        os_unfair_lock_lock(&gHookInstallLock);
+        void *prior = __atomic_load_n((void **)info, __ATOMIC_ACQUIRE);
+        SendChatRemoteFn original = __atomic_load_n(&gOGS63OriginalReceive, __ATOMIC_ACQUIRE);
+        if ((uintptr_t)prior == expected && (uintptr_t)original == expected) {
+            void *old = prior;
+            __atomic_compare_exchange_n((void **)info, &old, (void *)&OGS63ReceiveChat,
+                                        false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+        }
+        os_unfair_lock_unlock(&gHookInstallLock);
+        return;
+    }
+}
+static void OGS63InstallArchive(void) {
+    uintptr_t slot = OGSResolveRVA(kOGS63ReceiveSlot);
+    uintptr_t entry = OGSResolveRVA(kOGS63ReceiveEntry);
+    void *actual = nullptr;
+    if (slot && entry && OGSReadPointer(slot, &actual) &&
+        ((uintptr_t)actual == entry || actual == (void *)&OGS63ReceiveChat) &&
+        OGSInstallPointerSlotHook(kOGS63ReceiveSlot, (void *)&OGS63ReceiveChat,
+                                 (void **)&gOGS63OriginalReceive)) {
+        __atomic_store_n(&gOGS63ArchiveInstalled, 1u, __ATOMIC_RELEASE);
+        OGS63RepairArchiveCache();
+    }
+}
+
+static NSString *OGS63CurrentPersonalName(void) {
+    uintptr_t room = 0, local = 0, afterRoom = 0;
+    int32_t actor = 0, master = 0, actualActor = 0, afterActor = 0, afterMaster = 0;
+    void *object = nullptr;
+    if (!OGSReadAutoRoom(&room, &actor, &master)) return nil;
+    void *peer = OGSGetNetworkingPeerSafe();
+    if (!peer || !OGSReadMemory((uintptr_t)peer + 0x160u, &local, sizeof(local)) ||
+        local < 0x100000000ULL ||
+        !OGSReadMemory(local + 0x10u, &actualActor, sizeof(actualActor)) || actualActor != actor ||
+        !OGSReadPointer(local + 0x18u, &object)) return nil;
+    NSString *name = OGS63ReadText(object, 4096);
+    if (!OGSReadAutoRoom(&afterRoom, &afterActor, &afterMaster) ||
+        afterRoom != room || afterActor != actor) return nil;
+    return name;
+}
+static NSArray<NSString *> *OGS63SavedNames(void) {
+    NSArray *raw = [NSUserDefaults.standardUserDefaults arrayForKey:kOGS63SavedNamesKey];
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    for (id item in raw) if ([item isKindOfClass:NSString.class] && [item length]) [result addObject:item];
+    return result;
+}
+
 static void OGSInstallHooks(void) {
     if (!OGSFindGameImage()) return;
     OGS62InstallChatShortcut();
+    OGS63InstallArchive();
     ogs46::install();
     OGSInstallPointerSlotHook(gOffsets.tblCashUpdate, (void *)&hook_CashUpdate, (void **)&orig_CashUpdate);
     // Stage 22: DO NOT hook the former "chat" slots! For this exact iOS
@@ -4368,7 +4580,14 @@ static void OGSInstallHooks(void) {
     if (!self.quickChatShortcut) {
         self.quickChatShortcut = [self makeBtn:CGRectZero title:@"رسالة"
             bg:[UIColor colorWithWhite:0.12 alpha:0.90] action:@selector(openQuickChatComposer:)];
-        self.quickChatShortcut.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        self.quickChatShortcut.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+        self.quickChatGradient = [CAGradientLayer layer];
+        self.quickChatGradient.colors = @[(id)[UIColor colorWithWhite:0.80 alpha:1].CGColor,
+            (id)[UIColor colorWithWhite:0.54 alpha:1].CGColor,
+            (id)[UIColor colorWithWhite:0.23 alpha:1].CGColor,
+            (id)[UIColor colorWithWhite:0.06 alpha:1].CGColor];
+        self.quickChatGradient.locations = @[@0, @0.14, @0.20, @1];
+        [self.quickChatShortcut.layer insertSublayer:self.quickChatGradient atIndex:0];
         self.quickChatShortcut.layer.cornerRadius = 2.0;
         self.quickChatShortcut.layer.borderWidth = 0.7;
         self.quickChatShortcut.layer.borderColor = [UIColor colorWithWhite:0.65 alpha:0.8].CGColor;
@@ -4380,13 +4599,16 @@ static void OGSInstallHooks(void) {
     }
     CGFloat w = CGRectGetWidth(b) * 0.110, h = CGRectGetHeight(b) * 0.075;
     CGFloat x = CGRectGetMinX(b) + CGRectGetWidth(b) * 0.769;
-    CGFloat y = CGRectGetMinY(b) + CGRectGetHeight(b) * 0.10;
-    // The original chat is flush with the top edge; align directly underneath.
+    CGFloat y = CGRectGetMinY(b) + CGRectGetHeight(b) * 0.014;
+    // Original chat is already at the top. Overlay its exact footprint,
+    // with a reversible original-chat option in the OGS archive menu.
     x = MAX(CGRectGetMinX(safe), MIN(x, CGRectGetMaxX(safe) - w));
     y = MAX(CGRectGetMinY(safe), y);
     self.quickChatShortcut.frame = CGRectMake(x, y, w, h);
+    self.quickChatGradient.frame = self.quickChatShortcut.bounds;
     self.quickChatShortcut.hidden = !inRoom || CGRectGetWidth(b) <= CGRectGetHeight(b) ||
-        window.rootViewController.presentedViewController != nil;
+        window.rootViewController.presentedViewController != nil ||
+        [NSUserDefaults.standardUserDefaults boolForKey:kOGS63OriginalChatPreference];
     if (!self.quickChatShortcut.hidden) [window bringSubviewToFront:self.quickChatShortcut];
 }
 
@@ -4414,10 +4636,218 @@ static void OGSInstallHooks(void) {
     [dialog addAction:[UIAlertAction actionWithTitle:@"إرسال" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action) {
             NSString *message = input.text ?: @"";
-            if (OGS62QueueChat(message, room, actor))
-                [self showQuickNotice:@"تم تجهيز الرسالة للإرسال"];
+            OGS62QueueChat(message, room, actor); // silent on every message
         }]];
     [root presentViewController:dialog animated:YES completion:nil];
+}
+
+- (void)updatePersonalShortcutsInWindow:(UIWindow *)window {
+    CGRect bounds = window.bounds;
+    CGRect safe = UIEdgeInsetsInsetRect(bounds, window.safeAreaInsets);
+    if (!self.savedNamesShortcut) {
+        self.savedNamesShortcut = [self makeBtn:CGRectZero title:@"أسماء"
+            bg:[UIColor colorWithWhite:0.12 alpha:0.88] action:@selector(toggleSavedNames:)];
+        self.savedNamesShortcut.titleLabel.font = [UIFont systemFontOfSize:9 weight:UIFontWeightMedium];
+        self.savedNamesShortcut.layer.cornerRadius = 5;
+        self.savedNamesShortcut.accessibilityLabel = @"أسمائي المحفوظة";
+    }
+    if (self.savedNamesShortcut.superview != window) {
+        [self.savedNamesShortcut removeFromSuperview];
+        [self.savedNamesPanel removeFromSuperview];
+        self.savedNamesPanel = nil;
+        [window addSubview:self.savedNamesShortcut];
+    }
+    CGFloat x = MAX(CGRectGetMinX(safe) + 3, CGRectGetWidth(bounds) * 0.185);
+    CGFloat y = MAX(CGRectGetMinY(safe) + 2, CGRectGetHeight(bounds) * 0.014);
+    self.savedNamesShortcut.frame = CGRectMake(x, y, 34, 20);
+    uintptr_t room = 0; int32_t actor = 0, master = 0;
+    BOOL visible = CGRectGetWidth(bounds) > CGRectGetHeight(bounds) &&
+        OGSReadAutoRoom(&room, &actor, &master) &&
+        !window.rootViewController.presentedViewController;
+    self.savedNamesShortcut.hidden = !visible;
+    if (!visible) { [self.savedNamesPanel removeFromSuperview]; self.savedNamesPanel = nil; }
+    else {
+        [window bringSubviewToFront:self.savedNamesShortcut];
+        if (self.savedNamesPanel) {
+            CGFloat width = MIN(220, CGRectGetWidth(safe)-8);
+            CGFloat height = MIN(CGRectGetHeight(safe)-36, MIN(224, 42 + 27 * MAX(1, self.displayedSavedNames.count)));
+            self.savedNamesPanel.frame = CGRectMake(CGRectGetMinX(safe)+4,
+                CGRectGetMaxY(self.savedNamesShortcut.frame)+4, width, MAX(58,height));
+            [window bringSubviewToFront:self.savedNamesPanel];
+        }
+    }
+    BOOL enabled = __atomic_load_n(&gOGS63ArchiveEnabled, __ATOMIC_ACQUIRE) != 0;
+    BOOL error = __atomic_load_n(&gOGS63ArchiveError, __ATOMIC_ACQUIRE) != 0;
+    NSString *title = !enabled ? @"حفظ الشات" : (error ? @"حفظ الشات !" : @"حفظ الشات ●");
+    [self.archiveButton setTitle:title forState:UIControlStateNormal];
+    self.archiveButton.backgroundColor = enabled ? [UIColor colorWithRed:0.20 green:0.36 blue:0.27 alpha:1] :
+        [UIColor colorWithRed:0.22 green:0.25 blue:0.30 alpha:1];
+}
+
+- (void)toggleSavedNames:(UIButton *)sender {
+    (void)sender;
+    if (self.savedNamesPanel) {
+        [self.savedNamesPanel removeFromSuperview]; self.savedNamesPanel = nil;
+        return;
+    }
+    [self rebuildSavedNamesPanel];
+}
+
+- (void)rebuildSavedNamesPanel {
+    UIWindow *window = [self gameMainWindow];
+    if (!window) return;
+    [self.savedNamesPanel removeFromSuperview];
+    self.displayedSavedNames = OGS63SavedNames();
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(0,0,220,180)];
+    panel.backgroundColor = [UIColor colorWithRed:.09 green:.10 blue:.12 alpha:.97];
+    panel.layer.cornerRadius = 7; panel.layer.borderWidth = .5;
+    panel.layer.borderColor = [UIColor colorWithWhite:1 alpha:.3].CGColor;
+    panel.clipsToBounds = YES;
+    self.savedNamesPanel = panel;
+    UIButton *save = [self makeBtn:CGRectMake(5,4,181,26) title:@"+ حفظ اسمي الحالي"
+        bg:[UIColor colorWithRed:.22 green:.32 blue:.40 alpha:1] action:@selector(saveCurrentPersonalName:)];
+    [panel addSubview:save];
+    UIButton *close = [self makeBtn:CGRectMake(190,4,25,26) title:@"×"
+        bg:[UIColor colorWithWhite:.18 alpha:1] action:@selector(toggleSavedNames:)];
+    [panel addSubview:close];
+    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(4,34,212,142)];
+    scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    scroll.alwaysBounceVertical = NO;
+    [panel addSubview:scroll];
+    if (!self.displayedSavedNames.count) {
+        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(2,0,208,27)];
+        empty.text = @"لا توجد أسماء محفوظة"; empty.textColor = UIColor.lightGrayColor;
+        empty.font = [UIFont systemFontOfSize:10]; empty.textAlignment = NSTextAlignmentCenter;
+        [scroll addSubview:empty];
+    }
+    for (NSUInteger i = 0; i < self.displayedSavedNames.count; ++i) {
+        CGFloat y = (CGFloat)i * 27.0;
+        UIButton *name = [self makeBtn:CGRectMake(0,y,182,24) title:self.displayedSavedNames[i]
+            bg:[UIColor colorWithWhite:.19 alpha:1] action:@selector(applyPersonalSavedName:)];
+        name.tag = (NSInteger)i; name.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [scroll addSubview:name];
+        UIButton *remove = [self makeBtn:CGRectMake(186,y,25,24) title:@"−"
+            bg:[UIColor colorWithRed:.30 green:.18 blue:.18 alpha:1] action:@selector(removePersonalSavedName:)];
+        remove.tag = (NSInteger)i; remove.accessibilityLabel = @"حذف الاسم المحفوظ";
+        [scroll addSubview:remove];
+    }
+    scroll.contentSize = CGSizeMake(212, MAX(27, 27*self.displayedSavedNames.count));
+    [window addSubview:panel];
+    [self updatePersonalShortcutsInWindow:window];
+}
+
+- (void)saveCurrentPersonalName:(UIButton *)sender {
+    NSString *name = OGS63CurrentPersonalName();
+    if (!name.length) { [sender setTitle:@"الاسم غير متاح" forState:UIControlStateNormal]; return; }
+    NSMutableArray<NSString *> *names = [OGS63SavedNames() mutableCopy];
+    [names removeObject:name]; [names insertObject:name atIndex:0];
+    [NSUserDefaults.standardUserDefaults setObject:names forKey:kOGS63SavedNamesKey];
+    [self rebuildSavedNamesPanel];
+}
+
+- (void)applyPersonalSavedName:(UIButton *)sender {
+    NSInteger index = sender.tag;
+    if (index < 0 || (NSUInteger)index >= self.displayedSavedNames.count) return;
+    NSString *name = self.displayedSavedNames[(NSUInteger)index];
+    uintptr_t room = 0; int32_t actor = 0, master = 0;
+    if (!OGSReadAutoRoom(&room,&actor,&master)) return;
+    if ([self queueSelfNickname:name room:room actor:actor]) {
+        [self.savedNamesPanel removeFromSuperview]; self.savedNamesPanel = nil;
+    } else [sender setTitle:@"تعذر التغيير؛ أعد المحاولة" forState:UIControlStateNormal];
+}
+
+- (void)removePersonalSavedName:(UIButton *)sender {
+    NSInteger index = sender.tag;
+    if (index < 0 || (NSUInteger)index >= self.displayedSavedNames.count) return;
+    NSString *name = self.displayedSavedNames[(NSUInteger)index];
+    NSMutableArray *names = [OGS63SavedNames() mutableCopy];
+    [names removeObject:name];
+    [NSUserDefaults.standardUserDefaults setObject:names forKey:kOGS63SavedNamesKey];
+    [self rebuildSavedNamesPanel];
+}
+
+- (void)showArchiveFile:(NSURL *)url {
+    dispatch_async(OGS63ArchiveQueue(), ^{
+        NSError *error = nil;
+        NSString *contents = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *root = [self gameMainWindow].rootViewController;
+            if (!root || root.presentedViewController) return;
+            UIViewController *page = [[UIViewController alloc] init];
+            page.title = url.lastPathComponent.stringByDeletingPathExtension;
+            page.view.backgroundColor = UIColor.systemBackgroundColor;
+            UITextView *text = [[UITextView alloc] initWithFrame:CGRectZero];
+            text.translatesAutoresizingMaskIntoConstraints = NO;
+            text.editable = NO; text.selectable = YES;
+            text.font = [UIFont systemFontOfSize:13];
+            text.text = contents ?: @"تعذر قراءة الأرشيف";
+            [page.view addSubview:text];
+            UILayoutGuide *safe = page.view.safeAreaLayoutGuide;
+            [NSLayoutConstraint activateConstraints:@[
+                [text.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:10],
+                [text.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-10],
+                [text.topAnchor constraintEqualToAnchor:safe.topAnchor],
+                [text.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor]]];
+            page.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
+                initWithTitle:@"إغلاق" style:UIBarButtonItemStyleDone target:self action:@selector(closeArchiveViewer:)];
+            UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:page];
+            navigation.modalPresentationStyle = UIModalPresentationFullScreen;
+            [root presentViewController:navigation animated:YES completion:nil];
+        });
+    });
+}
+- (void)closeArchiveViewer:(id)sender {
+    (void)sender;
+    [[self gameMainWindow].rootViewController dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)openChatArchive:(UIButton *)sender {
+    (void)sender;
+    UIViewController *root = [self gameMainWindow].rootViewController;
+    if (!root || root.presentedViewController) return;
+    dispatch_async(OGS63ArchiveQueue(), ^{
+        NSURL *directory = OGS63ArchiveDirectory();
+        NSArray<NSURL *> *files = directory ? [NSFileManager.defaultManager
+            contentsOfDirectoryAtURL:directory includingPropertiesForKeys:nil
+            options:NSDirectoryEnumerationSkipsHiddenFiles error:nil] : nil;
+        NSMutableArray<NSURL *> *days = [NSMutableArray array];
+        for (NSURL *url in files) if ([url.pathExtension isEqualToString:@"txt"]) [days addObject:url];
+        [days sortUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+            return [b.lastPathComponent compare:a.lastPathComponent];
+        }];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *current = [self gameMainWindow].rootViewController;
+            if (!current || current.presentedViewController) return;
+            BOOL enabled = __atomic_load_n(&gOGS63ArchiveEnabled, __ATOMIC_ACQUIRE) != 0;
+            BOOL installed = __atomic_load_n(&gOGS63ArchiveInstalled, __ATOMIC_ACQUIRE) != 0;
+            BOOL seen = __atomic_load_n(&gOGS63ArchiveSeen, __ATOMIC_ACQUIRE) != 0;
+            BOOL error = __atomic_load_n(&gOGS63ArchiveError, __ATOMIC_ACQUIRE) != 0;
+            NSString *status = !enabled ? @"متوقف" : !installed ? @"مسار الاستقبال غير متاح" :
+                error ? @"حدث خطأ حفظ أو امتلأ ملف اليوم" : seen ? @"مفعّل" : @"بانتظار أول رسالة";
+            UIAlertController *dialog = [UIAlertController alertControllerWithTitle:@"أرشيف الشات"
+                message:[NSString stringWithFormat:@"الحالة: %@\nحفظ محلي فقط للرسائل الظاهرة لحسابك، حسب اليوم. يستمر حتى إيقافه.",status]
+                preferredStyle:UIAlertControllerStyleAlert];
+            [dialog addAction:[UIAlertAction actionWithTitle:enabled ? @"إيقاف الحفظ" : @"بدء الحفظ"
+                style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                    __atomic_store_n(&gOGS63ArchiveEnabled,enabled?0u:1u,__ATOMIC_RELEASE);
+                    __atomic_store_n(&gOGS63ArchiveError,0u,__ATOMIC_RELEASE);
+                    [NSUserDefaults.standardUserDefaults setBool:!enabled forKey:kOGS63ArchivePreference];
+                }]];
+            BOOL stock = [NSUserDefaults.standardUserDefaults boolForKey:kOGS63OriginalChatPreference];
+            [dialog addAction:[UIAlertAction actionWithTitle:stock ? @"إظهار اختصار الرسائل" : @"إظهار زر الشات الأصلي"
+                style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                    [NSUserDefaults.standardUserDefaults setBool:!stock forKey:kOGS63OriginalChatPreference];
+                }]];
+            for (NSURL *url in days) {
+                [dialog addAction:[UIAlertAction actionWithTitle:url.lastPathComponent.stringByDeletingPathExtension
+                    style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                        [self showArchiveFile:url];
+                    }]];
+            }
+            [dialog addAction:[UIAlertAction actionWithTitle:@"إغلاق" style:UIAlertActionStyleCancel handler:nil]];
+            [current presentViewController:dialog animated:YES completion:nil];
+        });
+    });
 }
 
 - (void)ensureMenuVisible {
@@ -4457,6 +4887,7 @@ static void OGSInstallHooks(void) {
     self.floatingButton.hidden = NO;
     [gw bringSubviewToFront:self.containerView];
     [self updateQuickChatShortcutInWindow:gw];
+    [self updatePersonalShortcutsInWindow:gw];
 }
 
 - (void)setupMenu {
@@ -4504,14 +4935,21 @@ static void OGSInstallHooks(void) {
         self.menuPanel.layer.borderColor = [UIColor colorWithWhite:0.70 alpha:0.24].CGColor;
         self.menuPanel.hidden = YES;
 
-        self.titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(42, 5, 206, 18)];
-        self.titleLabel.text = @"OGS60";
+        self.titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(42, 5, 96, 18)];
+        self.titleLabel.text = @"OGS63";
         self.titleLabel.textColor = [UIColor whiteColor];
         self.titleLabel.textAlignment = NSTextAlignmentCenter;
         self.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
         self.titleLabel.userInteractionEnabled = YES;
         [self.titleLabel addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(showHookDiagnostics:)]];
         [self.menuPanel addSubview:self.titleLabel];
+        self.archiveButton = [self makeBtn:CGRectMake(143, 3, 105, 21)
+            title:@"حفظ الشات" bg:[UIColor colorWithRed:0.22 green:0.25 blue:0.30 alpha:1.0]
+            action:@selector(openChatArchive:)];
+        [self.menuPanel addSubview:self.archiveButton];
+        __atomic_store_n(&gOGS63ArchiveEnabled,
+            [NSUserDefaults.standardUserDefaults boolForKey:kOGS63ArchivePreference] ? 1u : 0u,
+            __ATOMIC_RELEASE);
 
         self.syncCloudButton = [self makeBtn:CGRectMake(255, 3, 27, 21)
                                        title:@"↻"
@@ -4607,15 +5045,16 @@ static void OGSInstallHooks(void) {
         [self.containerView addSubview:self.flightPad];
         self.containerView.flightPad = self.flightPad;
         self.nameChangeToast = [[UILabel alloc] initWithFrame:CGRectMake(
-            MAX(8.0, (CGRectGetWidth(gw.bounds)-320.0)/2.0), 67, 320, 37)];
+            MAX(8.0, (CGRectGetWidth(gw.bounds)-96.0)/2.0), 67, 96, 15)];
         self.nameChangeToast.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
             UIViewAutoresizingFlexibleRightMargin;
         self.nameChangeToast.backgroundColor = [UIColor colorWithRed:.13 green:.15 blue:.18 alpha:.98];
         self.nameChangeToast.textColor = UIColor.whiteColor;
         self.nameChangeToast.textAlignment = NSTextAlignmentCenter;
-        self.nameChangeToast.font = [UIFont boldSystemFontOfSize:11.0];
-        self.nameChangeToast.numberOfLines = 2;
-        self.nameChangeToast.layer.cornerRadius = 9.0;
+        self.nameChangeToast.font = [UIFont systemFontOfSize:8.5 weight:UIFontWeightMedium];
+        self.nameChangeToast.numberOfLines = 1;
+        self.nameChangeToast.lineBreakMode = NSLineBreakByTruncatingTail;
+        self.nameChangeToast.layer.cornerRadius = 4.0;
         self.nameChangeToast.layer.masksToBounds = YES;
         self.nameChangeToast.userInteractionEnabled = NO;
         self.nameChangeToast.hidden = YES;
@@ -4725,7 +5164,7 @@ static void OGSInstallHooks(void) {
     self.nameChangeToast.alpha = 1.0f;
     self.nameChangeToast.text = message;
     self.nameChangeToast.hidden = NO;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)),
         dispatch_get_main_queue(), ^{
             if (self.toastSequence != token) return;
             [UIView animateWithDuration:0.2 animations:^{ self.nameChangeToast.alpha = 0.0; }
@@ -4871,7 +5310,7 @@ static void OGSInstallHooks(void) {
     os_unfair_lock_unlock(&gOGS62ChatLock);
     if (chatVersion != self.quickChatNoticeVersion) {
         self.quickChatNoticeVersion = chatVersion;
-        [self showQuickNotice:chatNotice];
+        if (chatNotice.length) self.statusLabel.text = chatNotice; // no floating chat toast
     }
     uint64_t version = 0;
     NSString *handoff = nil;
@@ -4964,9 +5403,8 @@ static void OGSInstallHooks(void) {
             self.sessionNameLastActor[key] = @(peer->actorID);
             [self.sessionNameCandidates removeObjectForKey:key];
             [self.sessionNameCandidateSamples removeObjectForKey:key];
-            [self showQuickNotice:[NSString stringWithFormat:
-                sameUserRejoined ? @"عاد حساب باسم جديد #%d\n%@ ← %@" :
-                    @"تغيّر اسم اللاعب #%d\n%@ ← %@", peer->actorID, previous, name]];
+            // Keep local history but do not interrupt play with name notifications.
+            (void)previous; (void)sameUserRejoined;
             __atomic_fetch_add(&gOGSNameNotifications,1u,__ATOMIC_RELAXED);
         }
     }
@@ -5062,7 +5500,7 @@ static void OGSInstallHooks(void) {
     int32_t readPresence = __atomic_load_n(&gOGSPresenceReadOnly, __ATOMIC_ACQUIRE);
     int32_t localActor = __atomic_load_n(&gOGSPresenceActorID, __ATOMIC_ACQUIRE);
     int32_t localMaster = __atomic_load_n(&gOGSLocalMasterActorID, __ATOMIC_ACQUIRE);
-    self.titleLabel.text = @"OGS60";
+    self.titleLabel.text = @"OGS63";
     uint32_t selected = __atomic_load_n(&gOGS.selectedPeer, __ATOMIC_ACQUIRE);
 
     if (count == 0) {
@@ -5997,7 +6435,7 @@ static void OGSInstallHooks(void) {
     // Match the visible display name without modifying account identity.
     NSString *paired = visible;
     BOOL queued = [self queueSelfNickname:paired room:room actor:actor action:OGSNamePair];
-    [self showQuickNotice:queued ? @"تم تجهيز الاسم المحدد · بانتظار التنفيذ" : self.statusLabel.text];
+    if (!queued) [self showQuickNotice:self.statusLabel.text];
 }
 
 - (void)restorePairedDisplayName:(UIButton *)sender {
@@ -6018,7 +6456,7 @@ static void OGSInstallHooks(void) {
         return;
     }
     BOOL queued = [self queueSelfNickname:previous room:room actor:actor action:OGSNameRestore];
-    [self showQuickNotice:queued ? @"تم تجهيز استعادة اسمك · بانتظار التنفيذ" : self.statusLabel.text];
+    if (!queued) [self showQuickNotice:self.statusLabel.text];
 }
 
 - (void)applySelfNicknamePreset:(UIButton *)button {
@@ -6031,7 +6469,7 @@ static void OGSInstallHooks(void) {
         return;
     }
     BOOL queued = [self queueSelfNickname:presets[button.tag] room:room actor:actor];
-    [self showQuickNotice:queued ? @"تم تجهيز الاسم للتغيير · بانتظار التنفيذ" : self.statusLabel.text];
+    if (!queued) [self showQuickNotice:self.statusLabel.text];
 }
 
 - (void)promptSelfNickname:(UIButton *)button {
