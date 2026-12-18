@@ -14,8 +14,8 @@ def check(value, reason):
     if not value:
         raise AssertionError(reason)
 
-release = "OGS63" if 'self.titleLabel.text = @"OGS63";' in src else ("OGS60" if 'self.titleLabel.text = @"OGS60";' in src else "OGS59")
-compact = release in ("OGS60", "OGS63")
+release = "OGS64" if 'self.titleLabel.text = @"OGS64";' in src else ("OGS63" if 'self.titleLabel.text = @"OGS63";' in src else ("OGS60" if 'self.titleLabel.text = @"OGS60";' in src else "OGS59"))
+compact = release in ("OGS60", "OGS63", "OGS64")
 check(src.count(f'self.titleLabel.text = @"{release}";') == 2, "version labeling")
 start = src.index("- (void)setupMenu {")
 end = src.index("- (void)showQuickNotice:", start)
@@ -123,7 +123,7 @@ if compact:
     check(menu.count('@selector(showSelectedNameHistory:)') == 1,
           "duplicate history buttons")
     check('title:@"سجل الأسماء"' not in menu, "old full-size history button remains")
-    if release == "OGS63":
+    if release in ("OGS63", "OGS64"):
         check('CGRectMake(42, 5, 96, 18)' in menu and 'CGRectMake(143, 3, 105, 21)' in menu,
               "compact header and archive action must not overlap")
     else:
@@ -140,7 +140,7 @@ if compact:
     print("PASS history layout and host-only room privacy static invariants")
 
 
-if release == "OGS63":
+if release in ("OGS63", "OGS64"):
     check('action:@selector(openChatArchive:)' in menu, "archive menu missing")
     check('action:@selector(toggleSavedNames:)' in src, "personal name shortcut missing")
     check('setObject:names forKey:kOGS63SavedNamesKey' in src, "personal names not persisted")
@@ -158,3 +158,20 @@ if release == "OGS63":
           "local archive queue or file protection missing")
     check('afterRoom == room && afterActor == actor' in src, "archive room identity guard missing")
     print("PASS OGS63 compact shortcut, saved names and archive static invariants")
+
+if release == "OGS64":
+    check('initWithActivityItems:@[copy]' in src and 'copyItemAtURL:source toURL:copy' in src,
+          "archive must share a file snapshot, not a text string")
+    check('share.popoverPresentationController.barButtonItem = sender' in src,
+          "iPad share popover anchor missing")
+    check('CGRectMake(0,0,144,180)' in src and 'CGFloat width = MIN(144,' in src,
+          "saved name panel must remain narrow")
+    check('NSLineBreakByCharWrapping' in src and 'name.titleLabel.numberOfLines = wrap ? 0 : 1;' in src,
+          "long saved names must wrap instead of truncating")
+    check(src.count('OGS64ShouldHideShortcuts(room, actor)') >= 3,
+          "native menu visibility must gate both shortcuts and composer")
+    check('actualClass != expectedClass' in src and 'scoreboard > 1 || buy > 1 || options > 1' in src,
+          "native menu read must validate the room controller")
+    check('self.containerView.hidden = nativeModal;' in src,
+          "floating OGS panel must not cover archive or share sheet")
+    print("PASS OGS64 archive sharing, compact saved names and menu visibility invariants")
