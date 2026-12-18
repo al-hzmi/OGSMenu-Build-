@@ -2847,6 +2847,75 @@ static void OGSProcessRoomCapacityOnPhotonThread(void) {
 namespace ogs46 { static void originalClientTeamPhotonTick(); static void originalClientTeamObserveEvent(void *); static void training51PhotonTick(); }
 static void OGSProcessHostHandoffOnPhotonThread(void);
 
+// OGS67: extend only PUN Classic's existing BackgroundTimeout setting.
+// fps 3.4.0 native constructor initializes this float to 60 seconds;
+// OnApplicationPause and FallbackSendAckThread both read it.
+// This does not defeat iOS suspension, create a background service,
+// suppress disconnects, send extra packets, or change room/server TTL.
+static volatile uint32_t gOGS67BackgroundTimeoutStatus = 0; // 0 pending, 1 applied, 2 already set, 3 different configuration, 4 signature mismatch
+static volatile uint32_t gOGS67BackgroundTimeoutSeconds = 0;
+static volatile uint32_t gOGS67BackgroundTrips = 0;
+static volatile uint32_t gOGS67ResumeSameRoom = 0;
+static volatile uint32_t gOGS67ResumeUnconfirmed = 0;
+static uintptr_t gOGS67BackgroundRoom = 0; // UIKit main queue only
+static int32_t gOGS67BackgroundActor = 0;
+
+static void OGS67ConfigureBackgroundTimeoutOnPhotonThread(void) {
+    if (__atomic_load_n(&gOGS67BackgroundTimeoutStatus, __ATOMIC_ACQUIRE)) return;
+    uintptr_t room = 0;
+    int32_t actor = 0, master = 0;
+    if (!OGSReadAutoRoom(&room, &actor, &master)) return;
+
+    // Validate the exact shipped instructions, not just a guessed field.
+    const uint32_t expectedPause[] = {0xf9405c08u, 0xbd409100u};
+    const uint32_t expectedFallback[] = {0xf9405c08u, 0xbd409100u};
+    const uint32_t expectedCtor[] = {0x52a84e09u, 0xb9009109u};
+    uint32_t pause[2] = {}, fallback[2] = {}, ctor[2] = {};
+    if (!OGSReadMemory(OGSResolveRVA(0x013C8248u), pause, sizeof(pause)) ||
+        !OGSReadMemory(OGSResolveRVA(0x013C8908u), fallback, sizeof(fallback)) ||
+        !OGSReadMemory(OGSResolveRVA(0x013CD1ECu), ctor, sizeof(ctor))) return;
+    if (memcmp(pause, expectedPause, sizeof(pause)) ||
+        memcmp(fallback, expectedFallback, sizeof(fallback)) ||
+        memcmp(ctor, expectedCtor, sizeof(ctor))) {
+        __atomic_store_n(&gOGS67BackgroundTimeoutStatus, 4u, __ATOMIC_RELEASE);
+        return;
+    }
+    void *type = nullptr, *fields = nullptr, *peer = nullptr;
+    if (!OGSReadPointer(OGSResolveRVA(RVA_PHOTON_NET_TYPEINFO), &type) ||
+        !OGSReadPointer((uintptr_t)type + 0xB8u, &fields) ||
+        !OGSReadPointer((uintptr_t)fields + 0x10u, &peer) ||
+        peer != OGSGetNetworkingPeerSafe()) return;
+    uintptr_t address = (uintptr_t)fields + 0x90u;
+    uint32_t observed = 0;
+    if (!OGSReadMemory(address, &observed, sizeof(observed)) ||
+        !OGSIsWritableMappedSlot(address)) return;
+    const float defaultSeconds = 60.0f, requestedSeconds = 300.0f;
+    uint32_t stock = 0, target = 0;
+    memcpy(&stock, &defaultSeconds, sizeof(stock));
+    memcpy(&target, &requestedSeconds, sizeof(target));
+    if (observed == target) {
+        __atomic_store_n(&gOGS67BackgroundTimeoutSeconds, 300u, __ATOMIC_RELAXED);
+        __atomic_store_n(&gOGS67BackgroundTimeoutStatus, 2u, __ATOMIC_RELEASE);
+        return;
+    }
+    // Respect an unknown or explicitly different configuration.
+    if (observed != stock) {
+        __atomic_store_n(&gOGS67BackgroundTimeoutStatus, 3u, __ATOMIC_RELEASE);
+        return;
+    }
+    uintptr_t afterRoom = 0; int32_t afterActor = 0, afterMaster = 0;
+    if (!OGSReadAutoRoom(&afterRoom, &afterActor, &afterMaster) ||
+        afterRoom != room || afterActor != actor) return;
+    uint32_t prior = stock;
+    if (!__atomic_compare_exchange_n((uint32_t *)address, &prior, target, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    uint32_t readBack = 0;
+    if (OGSReadMemory(address, &readBack, sizeof(readBack)) && readBack == target) {
+        __atomic_store_n(&gOGS67BackgroundTimeoutSeconds, 300u, __ATOMIC_RELAXED);
+        __atomic_store_n(&gOGS67BackgroundTimeoutStatus, 1u, __ATOMIC_RELEASE);
+    }
+}
+
 // Executed on the game's Unity/PUN Update thread, never from the UIKit
 // menu timer. Makes standalone room privacy possible with zero other players.
 static void hook_PhotonHandlerUpdate(void *self, void *method) {
@@ -2864,6 +2933,7 @@ static void hook_PhotonHandlerUpdate(void *self, void *method) {
         OGSRepairMasterReceiverCaches();
         OGSRepairQuickChatCache();
         OGS63RepairArchiveCache();
+        OGS67ConfigureBackgroundTimeoutOnPhotonThread();
     }
     // Both callbacks may run on the same frame. Pending actions are atomically
     // consumed only once; kick executes before optional room close.
@@ -5565,6 +5635,35 @@ static void OGSInstallHooks(void) {
             }];
 
 
+        // Diagnostics only; no UIKit-to-IL2CPP calls, reconnect loops or forced
+        // background execution. The original app lifecycle stays intact.
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+                uintptr_t room = 0; int32_t actor = 0, master = 0;
+                gOGS67BackgroundRoom = 0; gOGS67BackgroundActor = 0;
+                if (OGSReadAutoRoom(&room, &actor, &master)) {
+                    gOGS67BackgroundRoom = room; gOGS67BackgroundActor = actor;
+                    __atomic_fetch_add(&gOGS67BackgroundTrips, 1u, __ATOMIC_RELAXED);
+                }
+            }];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+                uintptr_t beforeRoom = gOGS67BackgroundRoom;
+                int32_t beforeActor = gOGS67BackgroundActor;
+                gOGS67BackgroundRoom = 0; gOGS67BackgroundActor = 0;
+                if (!beforeRoom) return;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                    dispatch_get_main_queue(), ^{
+                        uintptr_t room = 0; int32_t actor = 0, master = 0;
+                        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
+                            OGSReadAutoRoom(&room, &actor, &master) &&
+                            room == beforeRoom && actor == beforeActor)
+                            __atomic_fetch_add(&gOGS67ResumeSameRoom,1u,__ATOMIC_RELAXED);
+                        else
+                            __atomic_fetch_add(&gOGS67ResumeUnconfirmed,1u,__ATOMIC_RELAXED);
+                    });
+            }];
+
         // One-hand workflow: choose player, then choose spectator/police/thief
         // without scrolling past irrelevant debugging or unused hook buttons.
         [self.menuPanel addSubview:[self makeBtn:CGRectMake(8, 58, 84, 26)
@@ -6383,6 +6482,13 @@ static void OGSInstallHooks(void) {
         __atomic_load_n(&gOGSPrivacyPending, __ATOMIC_ACQUIRE),
         __atomic_load_n(&gOGSPrivacyApplied, __ATOMIC_RELAXED),
         __atomic_load_n(&gOGSPrivacyRejected, __ATOMIC_RELAXED)];
+    details = [details stringByAppendingFormat:
+        @"\nBackgroundTimeout local=%us status=%u | background trips=%u | same room locally=%u | unconfirmed=%u",
+        __atomic_load_n(&gOGS67BackgroundTimeoutSeconds,__ATOMIC_RELAXED),
+        __atomic_load_n(&gOGS67BackgroundTimeoutStatus,__ATOMIC_ACQUIRE),
+        __atomic_load_n(&gOGS67BackgroundTrips,__ATOMIC_RELAXED),
+        __atomic_load_n(&gOGS67ResumeSameRoom,__ATOMIC_RELAXED),
+        __atomic_load_n(&gOGS67ResumeUnconfirmed,__ATOMIC_RELAXED)];
     details = [details stringByAppendingFormat:@"\nCash calls: %llu | Chat calls: %llu\nNetwork events: %llu | Host switches: %llu",
         (unsigned long long)__atomic_load_n(&gOGSCashHookCalls, __ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&gOGSChatHookCalls, __ATOMIC_RELAXED),
