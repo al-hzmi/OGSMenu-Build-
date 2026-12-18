@@ -14,15 +14,16 @@ def check(value, reason):
     if not value:
         raise AssertionError(reason)
 
-release = "OGS60" if 'self.titleLabel.text = @"OGS60";' in src else "OGS59"
+release = "OGS63" if 'self.titleLabel.text = @"OGS63";' in src else ("OGS60" if 'self.titleLabel.text = @"OGS60";' in src else "OGS59")
+compact = release in ("OGS60", "OGS63")
 check(src.count(f'self.titleLabel.text = @"{release}";') == 2, "version labeling")
 start = src.index("- (void)setupMenu {")
 end = src.index("- (void)showQuickNotice:", start)
 menu = src[start:end]
-height = 340 if release == "OGS60" else 352
+height = 340 if compact else 352
 check(f"self.menuPanel.contentSize = CGSizeMake(290, {height});" in menu,
       "main menu canvas must match layout")
-if release == "OGS60":
+if compact:
     check("self.menuPanel.scrollEnabled = NO;" in menu, "compact menu must not scroll")
     check("self.menuPanel.showsVerticalScrollIndicator = NO;" in menu, "scroll indicator must be hidden")
     check("UIEdgeInsetsInsetRect(gw.bounds, gw.safeAreaInsets)" in src and
@@ -87,7 +88,7 @@ for row in fixed:
           f"main menu action outside compact canvas: {row}")
 print(f"PASS OGS59 UI and safety invariants; {len(fixed)} fixed actions")
 
-if release == "OGS60":
+if compact:
     check('@selector(applySelfNicknamePreset:)' in menu, "preset actions not wired")
     check('@"²̶²̶ᴀᴅ̶ɴ̶ᴍᴏһᴀ", @"ً", @"؟"' in src, "exact preset codepoints changed")
     check("[self queueSelfNickname:entry room:room actor:actor]" in src,
@@ -122,7 +123,11 @@ if release == "OGS60":
     check(menu.count('@selector(showSelectedNameHistory:)') == 1,
           "duplicate history buttons")
     check('title:@"سجل الأسماء"' not in menu, "old full-size history button remains")
-    check('CGRectMake(42, 5, 206, 18)' in menu, "header title overlaps shortcuts")
+    if release == "OGS63":
+        check('CGRectMake(42, 5, 96, 18)' in menu and 'CGRectMake(143, 3, 105, 21)' in menu,
+              "compact header and archive action must not overlap")
+    else:
+        check('CGRectMake(42, 5, 206, 18)' in menu, "header title overlaps shortcuts")
     privacy = src[src.index("- (void)toggleRoomEntryQuick:"):src.index("- (void)closeRoomEntryOnly:")]
     check('uint32_t nextMode = visible ? 1u : (open ? 2u : 3u);' in privacy,
           "three-state privacy sequence missing")
@@ -134,3 +139,22 @@ if release == "OGS60":
           "three-state control must never enable recurring enforcement")
     print("PASS history layout and host-only room privacy static invariants")
 
+
+if release == "OGS63":
+    check('action:@selector(openChatArchive:)' in menu, "archive menu missing")
+    check('action:@selector(toggleSavedNames:)' in src, "personal name shortcut missing")
+    check('setObject:names forKey:kOGS63SavedNamesKey' in src, "personal names not persisted")
+    check('OGS63CurrentPersonalName()' in src, "saving must use current own display name")
+    check('[self queueSelfNickname:name room:room actor:actor]' in src, "saved name must use existing queue")
+    check('CGRectGetHeight(b) * 0.014' in src, "quick chat must align to original top button")
+    check('kOGS63OriginalChatPreference' in src, "original chat must remain recoverable")
+    check('96, 15)' in menu and '0.75 * NSEC_PER_SEC' in src, "compact toast metrics missing")
+    check('OGS62QueueChat(message, room, actor); // silent on every message' in src, "routine chat toast remains")
+    check('if (chatNotice.length) self.statusLabel.text = chatNotice' in src, "chat failures must stay in status")
+    check('gOGS63ArchiveEnabled' in src and 'original(self, sender, message, team, isTeamChat, method);' in src,
+          "archive must be opt-in and preserve original delivery")
+    check('localTeam == team' in src, "team visibility guard missing")
+    check('OGS63ArchiveQueue()' in src and 'NSFileProtectionCompleteUntilFirstUserAuthentication' in src,
+          "local archive queue or file protection missing")
+    check('afterRoom == room && afterActor == actor' in src, "archive room identity guard missing")
+    print("PASS OGS63 compact shortcut, saved names and archive static invariants")
