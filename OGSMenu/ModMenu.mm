@@ -1501,6 +1501,8 @@ static void OGSProcessSpeed(void) {
 @property (strong, nonatomic) UIButton *magicBulletButton; // مدى السكين
 @property (strong, nonatomic) UIButton *antiKickLockButton;
 @property (strong, nonatomic) UIButton *muteChatButton;
+@property (strong, nonatomic) UIButton *quickChatShortcut;
+@property (assign, nonatomic) uint64_t quickChatNoticeVersion;
 @property (strong, nonatomic) UIButton *speedSetButton;
 @property (strong, nonatomic) UILabel *nameChangeToast;
 @property (assign, nonatomic) NSUInteger toastSequence;
@@ -1521,6 +1523,8 @@ static void OGSProcessSpeed(void) {
 + (instancetype)sharedInstance;
 - (void)setupMenu;
 - (void)ensureMenuVisible;
+- (void)updateQuickChatShortcutInWindow:(UIWindow *)window;
+- (void)openQuickChatComposer:(UIButton *)sender;
 - (void)recordHijackerName:(NSString *)normName actorID:(int32_t)actID;
 - (void)fetchGitHubCloudConfigWithFeedback:(BOOL)showFeedback;
 - (BOOL)shouldAutoKickPeerWithName:(NSString *)normName actorID:(int32_t)actID;
@@ -2608,6 +2612,7 @@ static void OGSProcessRecoveryOnPhotonCallback(uint32_t observedEventCode,
 }
 
 static void OGSRepairMasterReceiverCaches(void);
+static void OGSRepairQuickChatCache(void);
 static bool OGSIsExecutableGameAddress(uintptr_t addr);
 
 // PhotonPlayer.set_NickName (MD31598/MI28961, fps 3.4.0 RVA 0x13D753C).
@@ -2843,8 +2848,10 @@ static void hook_PhotonHandlerUpdate(void *self, void *method) {
     // Repair only once per ~120 reached Update frames, never on each frame.
     uint64_t repairFrame = __atomic_add_fetch(&gOGSMasterRepairFrameTicks,
                                                1ULL, __ATOMIC_RELAXED);
-    if (repairFrame == 1ULL || repairFrame % 120ULL == 0ULL)
+    if (repairFrame == 1ULL || repairFrame % 120ULL == 0ULL) {
         OGSRepairMasterReceiverCaches();
+        OGSRepairQuickChatCache();
+    }
     // Both callbacks may run on the same frame. Pending actions are atomically
     // consumed only once; kick executes before optional room close.
     if (__atomic_load_n(&gOGSManualKickPending, __ATOMIC_ACQUIRE))
@@ -4005,8 +4012,183 @@ static void OGSRefreshReadOnlyPresence(void) {
     }
 }
 
+// OGS62: single-tap, single-message shortcut using the original chat sender.
+static const uintptr_t kOGS62ChatUpdateSlot = 0x0238FCE8u;
+static const uintptr_t kOGS62ChatUpdateEntry = 0x0139E334u;
+static const uintptr_t kOGS62ChatSendSlot = 0x0238FCF8u;
+static const uintptr_t kOGS62ChatSendEntry = 0x013A8C68u;
+static const uintptr_t kOGS62NameSlot = 0x02390760u;
+static const uintptr_t kOGS62NameEntry = 0x013CADC4u;
+static const NSUInteger kOGS62MaxMessageUnits = 1024;
+static Update0Fn gOGS62OriginalChatUpdate = nullptr;
+static os_unfair_lock gOGS62ChatLock = OS_UNFAIR_LOCK_INIT;
+static NSString *gOGS62PendingMessage = nil;
+static uintptr_t gOGS62PendingRoom = 0, gOGS62ActiveRoom = 0;
+static int32_t gOGS62PendingActor = 0, gOGS62ActiveActor = 0;
+static double gOGS62QueuedAt = 0, gOGS62LastFrame = 0;
+static NSString *gOGS62Notice = nil;
+static uint64_t gOGS62NoticeVersion = 0;
+
+static void OGS62ChatNotice(NSString *notice) {
+    os_unfair_lock_lock(&gOGS62ChatLock);
+    gOGS62Notice = notice;
+    ++gOGS62NoticeVersion;
+    os_unfair_lock_unlock(&gOGS62ChatLock);
+}
+
+static bool OGS62CheckEntry(uintptr_t slotRVA, uintptr_t entryRVA) {
+    uintptr_t slot = OGSResolveRVA(slotRVA), entry = OGSResolveRVA(entryRVA);
+    void *actual = nullptr;
+    return slot && entry && OGSReadPointer(slot, &actual) &&
+           (uintptr_t)actual == entry && OGSIsExecutableGameAddress(entry);
+}
+
+static bool OGS62QueueChat(NSString *message, uintptr_t room, int32_t actor) {
+    if (!message.length || message.length > kOGS62MaxMessageUnits ||
+        ![[message stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] length]) {
+        OGS62ChatNotice(@"اكتب رسالة غير فارغة، بحد أقصى 1024 وحدة نصية");
+        return false;
+    }
+    double now = CFAbsoluteTimeGetCurrent();
+    os_unfair_lock_lock(&gOGS62ChatLock);
+    bool ready = room && actor > 0 && gOGS62ActiveRoom == room &&
+                 gOGS62ActiveActor == actor && gOGS62LastFrame > 0 &&
+                 now >= gOGS62LastFrame && now - gOGS62LastFrame <= 2.0 &&
+                 !gOGS62PendingMessage;
+    if (ready) {
+        gOGS62PendingMessage = [message copy];
+        gOGS62PendingRoom = room;
+        gOGS62PendingActor = actor;
+        gOGS62QueuedAt = now;
+    }
+    os_unfair_lock_unlock(&gOGS62ChatLock);
+    if (!ready) OGS62ChatNotice(@"الشات غير جاهز أو توجد رسالة قيد المعالجة");
+    return ready;
+}
+
+// The live chat instance is supplied by Unity itself, never retained across frames.
+static void OGS62ChatUpdate(void *self, void *method) {
+    Update0Fn original = __atomic_load_n(&gOGS62OriginalChatUpdate, __ATOMIC_ACQUIRE);
+    if (!original) return;
+    original(self, method);
+    @autoreleasepool {
+        uintptr_t room = 0;
+        int32_t actor = 0, master = 0;
+        bool active = self && OGSReadAutoRoom(&room, &actor, &master);
+        double now = CFAbsoluteTimeGetCurrent();
+        os_unfair_lock_lock(&gOGS62ChatLock);
+        gOGS62ActiveRoom = active ? room : 0;
+        gOGS62ActiveActor = active ? actor : 0;
+        gOGS62LastFrame = now;
+        NSString *message = gOGS62PendingMessage;
+        bool valid = message && active && room == gOGS62PendingRoom &&
+            actor == gOGS62PendingActor && now >= gOGS62QueuedAt &&
+            now - gOGS62QueuedAt <= 5.0;
+        gOGS62PendingMessage = nil;
+        gOGS62PendingRoom = 0;
+        gOGS62PendingActor = 0;
+        gOGS62QueuedAt = 0;
+        os_unfair_lock_unlock(&gOGS62ChatLock);
+        if (!message) return;
+        if (!valid || !OGS62CheckEntry(kOGS62ChatSendSlot, kOGS62ChatSendEntry) ||
+            !OGS62CheckEntry(kOGS62NameSlot, kOGS62NameEntry)) {
+            OGS62ChatNotice(@"أُلغي الإرسال: تغيرت الجلسة أو لم يتطابق مسار الشات");
+            return;
+        }
+
+        // These fields mirror the original OnGUI sender call in fps 3.4.0.
+        uintptr_t localCharacter = 0;
+        int32_t team = -1;
+        if (!OGSReadMemory((uintptr_t)self + 0x128, &localCharacter, sizeof(localCharacter)) ||
+            localCharacter < 0x100000000ULL ||
+            !OGSReadMemory(localCharacter + 0x1B0, &team, sizeof(team)) ||
+            team < 0 || team > 3) {
+            OGS62ChatNotice(@"تعذر التحقق من لاعبك أو فريقك؛ لم تُرسل الرسالة");
+            return;
+        }
+        typedef void *(*NameGetter)(const void *);
+        typedef void (*OriginalSender)(void *, void *, void *, int32_t, bool, const void *);
+        void *name = ((NameGetter)OGSResolveRVA(kOGS62NameEntry))(nullptr);
+        if (!name || !OGSReadIl2CppString(name).length) {
+            OGS62ChatNotice(@"تعذر قراءة اسمك الحالي؛ لم تُرسل الرسالة");
+            return;
+        }
+        void *text = OGSManagedStringFromNSString(message);
+        if (!text) {
+            OGS62ChatNotice(@"تعذر تجهيز نص الرسالة؛ لم تُرسل");
+            return;
+        }
+        // Recheck the same room immediately before submitting; no automatic retries.
+        uintptr_t currentRoom = 0;
+        int32_t currentActor = 0, currentMaster = 0;
+        if (!OGSReadAutoRoom(&currentRoom, &currentActor, &currentMaster) ||
+            currentRoom != room || currentActor != actor) {
+            OGS62ChatNotice(@"تغير الروم؛ أُلغي الإرسال");
+            return;
+        }
+        ((OriginalSender)OGSResolveRVA(kOGS62ChatSendEntry))(
+            self, name, text, team, false, nullptr);
+        OGS62ChatNotice(@"استُدعي إرسال الشات الأصلي؛ تحقق من ظهور الرسالة");
+    }
+}
+
+static void OGSRepairQuickChatCache(void) {
+    // Match class, method definition, token, ABI arity and original entry.
+    // Never use the obsolete Stage22 chat slots.
+    uintptr_t cache = 0, klass = 0, methods = 0, metadata = 0, header = 0;
+    uint16_t count = 0;
+    uint32_t methodsOffset = 0;
+    if (!OGSReadMemory(OGSResolveRVA(0x02813CE8u), &cache, sizeof(cache)) || !cache ||
+        !OGSReadMemory(cache + (uintptr_t)4635u * sizeof(void *), &klass, sizeof(klass)) || !klass ||
+        !OGSReadMemory(klass + 0x98, &methods, sizeof(methods)) || !methods ||
+        !OGSReadMemory(klass + 0x110, &count, sizeof(count)) || !count || count > 1024 ||
+        !OGSReadMemory(OGSResolveRVA(0x02813CD0u), &metadata, sizeof(metadata)) || !metadata ||
+        !OGSReadMemory(OGSResolveRVA(0x02813CD8u), &header, sizeof(header)) || !header ||
+        !OGSReadMemory(header + 0x30, &methodsOffset, sizeof(methodsOffset))) return;
+    uintptr_t expected = OGSResolveRVA(kOGS62ChatUpdateEntry);
+    uintptr_t definition = metadata + methodsOffset + (uintptr_t)30013u * 52u;
+    if (!expected) return;
+    for (uint16_t i = 0; i < count; ++i) {
+        uintptr_t info = 0, owner = 0, def = 0;
+        uint32_t token = 0;
+        uint8_t arity = 255;
+        if (!OGSReadMemory(methods + (uintptr_t)i * sizeof(void *), &info, sizeof(info)) ||
+            !info || !OGSReadMemory(info + 0x18, &owner, sizeof(owner)) ||
+            !OGSReadMemory(info + 0x30, &def, sizeof(def)) ||
+            !OGSReadMemory(info + 0x40, &token, sizeof(token)) ||
+            !OGSReadMemory(info + 0x4A, &arity, sizeof(arity)) ||
+            owner != klass || def != definition || token != 0x06000080u || arity != 0) continue;
+        if (!OGSIsWritableMappedSlot(info)) return;
+        os_unfair_lock_lock(&gHookInstallLock);
+        void *prior = __atomic_load_n((void **)info, __ATOMIC_ACQUIRE);
+        Update0Fn original = __atomic_load_n(&gOGS62OriginalChatUpdate, __ATOMIC_ACQUIRE);
+        if ((uintptr_t)prior == expected && (uintptr_t)original == expected) {
+            void *old = prior;
+            __atomic_compare_exchange_n((void **)info, &old, (void *)&OGS62ChatUpdate,
+                                         false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+        }
+        os_unfair_lock_unlock(&gHookInstallLock);
+        return;
+    }
+}
+
+static void OGS62InstallChatShortcut(void) {
+    uintptr_t slot = OGSResolveRVA(kOGS62ChatUpdateSlot);
+    uintptr_t entry = OGSResolveRVA(kOGS62ChatUpdateEntry);
+    void *actual = nullptr;
+    if (slot && entry && OGSReadPointer(slot, &actual) &&
+        ((uintptr_t)actual == entry || actual == (void *)&OGS62ChatUpdate) &&
+        OGS62CheckEntry(kOGS62ChatSendSlot, kOGS62ChatSendEntry) &&
+        OGS62CheckEntry(kOGS62NameSlot, kOGS62NameEntry) &&
+        OGSInstallPointerSlotHook(kOGS62ChatUpdateSlot, (void *)&OGS62ChatUpdate,
+                                   (void **)&gOGS62OriginalChatUpdate)) {
+        OGSRepairQuickChatCache();
+    }
+}
+
 static void OGSInstallHooks(void) {
     if (!OGSFindGameImage()) return;
+    OGS62InstallChatShortcut();
     ogs46::install();
     OGSInstallPointerSlotHook(gOffsets.tblCashUpdate, (void *)&hook_CashUpdate, (void **)&orig_CashUpdate);
     // Stage 22: DO NOT hook the former "chat" slots! For this exact iOS
@@ -4177,6 +4359,67 @@ static void OGSInstallHooks(void) {
     return b;
 }
 
+- (void)updateQuickChatShortcutInWindow:(UIWindow *)window {
+    CGRect b = window.bounds;
+    CGRect safe = UIEdgeInsetsInsetRect(b, window.safeAreaInsets);
+    uintptr_t room = 0;
+    int32_t actor = 0, master = 0;
+    bool inRoom = OGSReadAutoRoom(&room, &actor, &master);
+    if (!self.quickChatShortcut) {
+        self.quickChatShortcut = [self makeBtn:CGRectZero title:@"رسالة"
+            bg:[UIColor colorWithWhite:0.12 alpha:0.90] action:@selector(openQuickChatComposer:)];
+        self.quickChatShortcut.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        self.quickChatShortcut.layer.cornerRadius = 2.0;
+        self.quickChatShortcut.layer.borderWidth = 0.7;
+        self.quickChatShortcut.layer.borderColor = [UIColor colorWithWhite:0.65 alpha:0.8].CGColor;
+        self.quickChatShortcut.accessibilityLabel = @"إرسال رسالة OGS";
+    }
+    if (self.quickChatShortcut.superview != window) {
+        [self.quickChatShortcut removeFromSuperview];
+        [window addSubview:self.quickChatShortcut];
+    }
+    CGFloat w = CGRectGetWidth(b) * 0.110, h = CGRectGetHeight(b) * 0.075;
+    CGFloat x = CGRectGetMinX(b) + CGRectGetWidth(b) * 0.769;
+    CGFloat y = CGRectGetMinY(b) + CGRectGetHeight(b) * 0.10;
+    // The original chat is flush with the top edge; align directly underneath.
+    x = MAX(CGRectGetMinX(safe), MIN(x, CGRectGetMaxX(safe) - w));
+    y = MAX(CGRectGetMinY(safe), y);
+    self.quickChatShortcut.frame = CGRectMake(x, y, w, h);
+    self.quickChatShortcut.hidden = !inRoom || CGRectGetWidth(b) <= CGRectGetHeight(b) ||
+        window.rootViewController.presentedViewController != nil;
+    if (!self.quickChatShortcut.hidden) [window bringSubviewToFront:self.quickChatShortcut];
+}
+
+- (void)openQuickChatComposer:(UIButton *)sender {
+    (void)sender;
+    uintptr_t room = 0;
+    int32_t actor = 0, master = 0;
+    UIViewController *root = [self gameMainWindow].rootViewController;
+    if (!root || root.presentedViewController ||
+        !OGSReadAutoRoom(&room, &actor, &master)) {
+        [self showQuickNotice:@"ادخل رومًا فعليًا أولًا"];
+        return;
+    }
+    UIAlertController *dialog = [UIAlertController alertControllerWithTitle:@"إرسال رسالة"
+        message:@"العربية · الإيموجيات · الزخارف · نص طويل"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"اكتب رسالتك هنا";
+        field.textAlignment = NSTextAlignmentNatural;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    __weak UITextField *input = dialog.textFields.firstObject;
+    [dialog addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
+    [dialog addAction:[UIAlertAction actionWithTitle:@"إرسال" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) {
+            NSString *message = input.text ?: @"";
+            if (OGS62QueueChat(message, room, actor))
+                [self showQuickNotice:@"تم تجهيز الرسالة للإرسال"];
+        }]];
+    [root presentViewController:dialog animated:YES completion:nil];
+}
+
 - (void)ensureMenuVisible {
     UIWindow *gw = [self gameMainWindow];
     if (!gw || !self.containerView) return;
@@ -4213,6 +4456,7 @@ static void OGSInstallHooks(void) {
     self.containerView.hidden = NO;
     self.floatingButton.hidden = NO;
     [gw bringSubviewToFront:self.containerView];
+    [self updateQuickChatShortcutInWindow:gw];
 }
 
 - (void)setupMenu {
@@ -4610,6 +4854,25 @@ static void OGSInstallHooks(void) {
     }
     [self updateSessionNameHistory];
     [self presentTeamConsentIfNeeded];
+    NSString *chatNotice = nil;
+    os_unfair_lock_lock(&gOGS62ChatLock);
+    uint64_t chatVersion = gOGS62NoticeVersion;
+    if (chatVersion != self.quickChatNoticeVersion) chatNotice = gOGS62Notice;
+    // Expire an unprocessed request even if the chat component stops updating.
+    if (gOGS62PendingMessage && (now < gOGS62QueuedAt || now - gOGS62QueuedAt > 5.0)) {
+        gOGS62PendingMessage = nil;
+        gOGS62PendingRoom = 0;
+        gOGS62PendingActor = 0;
+        gOGS62QueuedAt = 0;
+        chatNotice = @"انتهت مهلة الشات؛ لم يثبت الإرسال";
+        gOGS62Notice = chatNotice;
+        chatVersion = ++gOGS62NoticeVersion;
+    }
+    os_unfair_lock_unlock(&gOGS62ChatLock);
+    if (chatVersion != self.quickChatNoticeVersion) {
+        self.quickChatNoticeVersion = chatVersion;
+        [self showQuickNotice:chatNotice];
+    }
     uint64_t version = 0;
     NSString *handoff = nil;
     os_unfair_lock_lock(&gOGSHandoffLock);
