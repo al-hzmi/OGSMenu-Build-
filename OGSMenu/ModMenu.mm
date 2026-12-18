@@ -4728,15 +4728,25 @@ static void OGSInstallHooks(void) {
         self.messageLabel.lineBreakMode = NSLineBreakByCharWrapping;
         self.messageLabel.textAlignment = NSTextAlignmentNatural;
         UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[self.senderLabel,self.messageLabel]];
-        stack.axis = UILayoutConstraintAxisVertical;
-        stack.spacing = 2;
+        stack.axis = UILayoutConstraintAxisHorizontal;
+        stack.alignment = UIStackViewAlignmentTop;
+        stack.spacing = 8;
+        stack.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
+        self.senderLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+        self.senderLabel.numberOfLines = 1;
+        self.senderLabel.adjustsFontSizeToFitWidth = YES;
+        self.senderLabel.minimumScaleFactor = .7;
+        [self.senderLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+        NSLayoutConstraint *nameWidth = [self.senderLabel.widthAnchor constraintEqualToConstant:92];
+        nameWidth.priority = UILayoutPriorityDefaultHigh;
+        nameWidth.active = YES;
         stack.translatesAutoresizingMaskIntoConstraints = NO;
         [self.contentView addSubview:stack];
         [NSLayoutConstraint activateConstraints:@[
             [stack.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:10],
             [stack.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-10],
-            [stack.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:5],
-            [stack.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-5]]];
+            [stack.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:4],
+            [stack.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-4]]];
     }
     return self;
 }
@@ -4751,6 +4761,9 @@ static void OGSInstallHooks(void) {
 @property (strong, nonatomic) UIView *panel;
 @property (strong, nonatomic) UIView *writingBar;
 @property (strong, nonatomic) NSLayoutConstraint *safeBottom;
+@property (strong, nonatomic) NSLayoutConstraint *dockHeight;
+@property (strong, nonatomic) UIButton *collapseHistoryButton;
+@property (assign, nonatomic) BOOL historyCollapsed;
 @property (copy, nonatomic) NSArray<NSDictionary<NSString *,NSString *> *> *entries;
 @property (assign, nonatomic) BOOL deferredRefresh;
 @property (assign, nonatomic) BOOL closing;
@@ -4765,11 +4778,11 @@ static void OGSInstallHooks(void) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:.24];
+    self.view.backgroundColor = UIColor.clearColor;
     self.panel = [[UIView alloc] init];
     self.panel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.panel.backgroundColor = [UIColor colorWithRed:.09 green:.10 blue:.12 alpha:.98];
-    self.panel.layer.cornerRadius = 12;
+    self.panel.backgroundColor = [UIColor colorWithRed:.09 green:.10 blue:.12 alpha:.94];
+    self.panel.layer.cornerRadius = 9;
     self.panel.layer.borderWidth = .5;
     self.panel.layer.borderColor = [UIColor colorWithWhite:.7 alpha:.35].CGColor;
     self.panel.clipsToBounds = YES;
@@ -4790,7 +4803,12 @@ static void OGSInstallHooks(void) {
     self.status.textAlignment = NSTextAlignmentCenter;
     self.status.adjustsFontSizeToFitWidth = YES;
     self.status.minimumScaleFactor = .8;
-    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[close,self.status,hideKeyboard]];
+    self.collapseHistoryButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.collapseHistoryButton setTitle:@"طي" forState:UIControlStateNormal];
+    self.collapseHistoryButton.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    self.collapseHistoryButton.accessibilityLabel = @"طي سجل الرسائل";
+    [self.collapseHistoryButton addTarget:self action:@selector(toggleChatHistory) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[close,self.status,self.collapseHistoryButton,hideKeyboard]];
     header.axis = UILayoutConstraintAxisHorizontal;
     header.alignment = UIStackViewAlignmentCenter;
     header.spacing = 6;
@@ -4799,7 +4817,7 @@ static void OGSInstallHooks(void) {
     self.history.backgroundColor = UIColor.clearColor;
     self.history.separatorColor = [UIColor colorWithWhite:1 alpha:.10];
     self.history.rowHeight = UITableViewAutomaticDimension;
-    self.history.estimatedRowHeight = 46;
+    self.history.estimatedRowHeight = 25;
     self.history.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     self.history.alwaysBounceVertical = YES;
     self.history.dataSource = self;
@@ -4812,13 +4830,14 @@ static void OGSInstallHooks(void) {
     self.composer.backgroundColor = UIColor.whiteColor;
     self.composer.textColor = UIColor.blackColor;
     self.composer.font = [UIFont systemFontOfSize:17];
-    self.composer.placeholder = @"اكتب رسالتك هنا";
+    self.composer.attributedPlaceholder = [[NSAttributedString alloc] initWithString:@"اكتب رسالتك هنا"
+        attributes:@{NSForegroundColorAttributeName:[UIColor colorWithWhite:.43 alpha:1]}];
     self.composer.textAlignment = NSTextAlignmentNatural;
     self.composer.autocorrectionType = UITextAutocorrectionTypeNo;
     self.composer.clearButtonMode = UITextFieldViewModeWhileEditing;
     self.composer.returnKeyType = UIReturnKeySend;
     self.composer.delegate = self;
-    self.composer.keyboardAppearance = UIKeyboardAppearanceDefault;
+    self.composer.keyboardAppearance = UIKeyboardAppearanceDark;
     [self.composer setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     [self.composer setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     UIButton *send = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -4830,48 +4849,44 @@ static void OGSInstallHooks(void) {
     input.axis = UILayoutConstraintAxisHorizontal;
     input.spacing = 6;
     input.alignment = UIStackViewAlignmentFill;
-    // OGS67: independent full-width composer, anchored directly above keyboard.
+    // OGS68: one compact keyboard dock. History and writing bar share a
+    // surface, width and edges. No floating second panel or background dim.
     self.writingBar = [[UIView alloc] init];
-    self.writingBar.translatesAutoresizingMaskIntoConstraints = NO;
-    self.writingBar.backgroundColor = [UIColor colorWithRed:.91 green:.91 blue:.93 alpha:.97];
-    [self.view addSubview:self.writingBar];
+    self.writingBar.backgroundColor = UIColor.clearColor;
     input.translatesAutoresizingMaskIntoConstraints = NO;
     [self.writingBar addSubview:input];
 
-    UIStackView *layout = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.history]];
+    UIStackView *layout = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.history,self.writingBar]];
     layout.translatesAutoresizingMaskIntoConstraints = NO;
     layout.axis = UILayoutConstraintAxisVertical;
     layout.spacing = 3;
     [self.panel addSubview:layout];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    self.safeBottom = [self.writingBar.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor];
+    self.safeBottom = [self.panel.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-2];
     self.safeBottom.priority = UILayoutPriorityDefaultHigh;
-    NSLayoutConstraint *width = [self.panel.widthAnchor constraintEqualToConstant:420];
-    width.priority = UILayoutPriorityDefaultHigh;
+    self.dockHeight = [self.panel.heightAnchor constraintEqualToConstant:142];
+    self.dockHeight.priority = UILayoutPriorityDefaultHigh - 1;
     [NSLayoutConstraint activateConstraints:@[
-        [self.panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-        [self.panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-12],
-        width,
-        [self.panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:5],
-        [self.panel.bottomAnchor constraintEqualToAnchor:self.writingBar.topAnchor constant:-4],
-        [self.writingBar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [self.writingBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [self.writingBar.heightAnchor constraintEqualToConstant:42],
-        [input.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8],
-        [input.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
-        [input.topAnchor constraintEqualToAnchor:self.writingBar.topAnchor constant:4],
-        [input.bottomAnchor constraintEqualToAnchor:self.writingBar.bottomAnchor constant:-4],
-        self.safeBottom,
+        [self.panel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:4],
+        [self.panel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-4],
+        [self.panel.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:3],
+        self.safeBottom, self.dockHeight,
         [layout.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:6],
         [layout.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-6],
-        [layout.topAnchor constraintEqualToAnchor:self.panel.topAnchor constant:4],
-        [layout.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-5],
-        [header.heightAnchor constraintEqualToConstant:26],
-        [close.widthAnchor constraintEqualToConstant:52],
-        [hideKeyboard.widthAnchor constraintEqualToConstant:32],
-        [send.widthAnchor constraintEqualToConstant:60]]];
+        [layout.topAnchor constraintEqualToAnchor:self.panel.topAnchor constant:3],
+        [layout.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-3],
+        [header.heightAnchor constraintEqualToConstant:23],
+        [close.widthAnchor constraintEqualToConstant:46],
+        [self.collapseHistoryButton.widthAnchor constraintEqualToConstant:40],
+        [hideKeyboard.widthAnchor constraintEqualToConstant:30],
+        [self.writingBar.heightAnchor constraintEqualToConstant:36],
+        [input.leadingAnchor constraintEqualToAnchor:self.writingBar.leadingAnchor],
+        [input.trailingAnchor constraintEqualToAnchor:self.writingBar.trailingAnchor],
+        [input.topAnchor constraintEqualToAnchor:self.writingBar.topAnchor constant:2],
+        [input.bottomAnchor constraintEqualToAnchor:self.writingBar.bottomAnchor constant:-2],
+        [send.widthAnchor constraintEqualToConstant:58]]];
     if (@available(iOS 15.0, *)) {
-        [self.writingBar.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor].active = YES;
+        [self.panel.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-2].active = YES;
     }
     self.entries = @[];
 }
@@ -4905,7 +4920,7 @@ static void OGSInstallHooks(void) {
     CGRect frame = [self.view convertRect:screen fromView:nil];
     CGFloat overlap = [note.name isEqualToString:UIKeyboardWillHideNotification] ? 0 :
         MAX(0,CGRectGetMaxY(self.view.bounds)-CGRectGetMinY(frame)-self.view.safeAreaInsets.bottom);
-    self.safeBottom.constant = -overlap;
+    self.safeBottom.constant = -2-overlap;
     [UIView animateWithDuration:[note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue]
         animations:^{ [self.view layoutIfNeeded]; }];
 }
@@ -4972,6 +4987,23 @@ static void OGSInstallHooks(void) {
 }
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
     (void)scrollView; if (self.deferredRefresh) [self refreshHistory];
+}
+- (void)updateDockHeight {
+    self.dockHeight.constant = self.historyCollapsed ? 68 : (self.composer.isFirstResponder ? 142 : 224);
+    [UIView animateWithDuration:0.18 animations:^{ [self.view layoutIfNeeded]; }];
+}
+- (void)toggleChatHistory {
+    self.historyCollapsed = !self.historyCollapsed;
+    self.history.hidden = self.historyCollapsed;
+    [self.collapseHistoryButton setTitle:self.historyCollapsed ? @"عرض" : @"طي" forState:UIControlStateNormal];
+    self.collapseHistoryButton.accessibilityLabel = self.historyCollapsed ? @"عرض سجل الرسائل" : @"طي سجل الرسائل";
+    [self updateDockHeight];
+}
+- (void)textFieldDidBeginEditing:(UITextField *)textField {
+    (void)textField; [self updateDockHeight];
+}
+- (void)textFieldDidEndEditing:(UITextField *)textField {
+    (void)textField; [self updateDockHeight];
 }
 - (void)hideKeyboard { [self.composer resignFirstResponder]; }
 - (void)closeChat {
