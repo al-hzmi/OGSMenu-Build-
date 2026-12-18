@@ -4042,6 +4042,70 @@ static double gOGS62QueuedAt = 0, gOGS62LastFrame = 0;
 static bool gOGS64StockPanelVisible = false; // gOGS62ChatLock; visibility only
 static bool gOGS64StockPanelKnown = false;
 
+// OGS65: a bounded, volatile preview of the last three messages delivered
+// to this client in this room. Independent of persistent archive settings.
+// Protected by gOGS62ChatLock. No network requests or file writes here.
+static NSMutableArray<NSDictionary<NSString *, NSString *> *> *gOGS65RecentChat = nil;
+static uintptr_t gOGS65RecentRoom = 0;
+static int32_t gOGS65RecentActor = 0;
+
+static void OGS65BindRecentRoomLocked(uintptr_t room, int32_t actor) {
+    if (gOGS65RecentRoom != room || gOGS65RecentActor != actor) {
+        gOGS65RecentChat = nil;
+        gOGS65RecentRoom = room;
+        gOGS65RecentActor = actor;
+    }
+}
+static void OGS65RememberDeliveredChat(uintptr_t room, int32_t actor, NSString *name, NSString *message) {
+    if (!room || actor <= 0 || !message.length) return;
+    NSDictionary *entry = @{@"name":name ?: @"", @"message":message};
+    os_unfair_lock_lock(&gOGS62ChatLock);
+    OGS65BindRecentRoomLocked(room, actor);
+    if (!gOGS65RecentChat) gOGS65RecentChat = [NSMutableArray arrayWithCapacity:3];
+    if (gOGS65RecentChat.count >= 3) [gOGS65RecentChat removeObjectAtIndex:0];
+    [gOGS65RecentChat addObject:entry];
+    os_unfair_lock_unlock(&gOGS62ChatLock);
+}
+static NSArray<NSDictionary<NSString *, NSString *> *> *OGS65RecentChatSnapshot(uintptr_t room, int32_t actor) {
+    os_unfair_lock_lock(&gOGS62ChatLock);
+    NSArray *snapshot = room && actor > 0 && room == gOGS65RecentRoom && actor == gOGS65RecentActor ?
+        [gOGS65RecentChat copy] : nil;
+    os_unfair_lock_unlock(&gOGS62ChatLock);
+    return snapshot ?: @[];
+}
+static NSString *OGS65PreviewPart(NSString *value, NSUInteger limit, BOOL *shortened) {
+    NSString *singleLine = [[value componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]
+        componentsJoinedByString:@" "];
+    NSMutableString *out = [NSMutableString string];
+    __block NSUInteger count = 0;
+    __block BOOL clipped = NO;
+    [singleLine enumerateSubstringsInRange:NSMakeRange(0, singleLine.length)
+        options:NSStringEnumerationByComposedCharacterSequences
+        usingBlock:^(NSString *part, __unused NSRange range, __unused NSRange enclosing, BOOL *stop) {
+            if (count >= limit) { clipped = YES; *stop = YES; return; }
+            [out appendString:part]; ++count;
+        }];
+    if (clipped) [out appendString:@"…"];
+    if (clipped || ![singleLine isEqualToString:value]) *shortened = YES;
+    return out;
+}
+static NSString *OGS65RecentChatText(NSArray<NSDictionary<NSString *, NSString *> *> *entries,
+                                    BOOL compact, BOOL *shortened) {
+    if (!entries.count) return @"لا توجد رسائل مستلمة بعد";
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithCapacity:3];
+    for (NSDictionary *entry in entries) {
+        NSString *name = entry[@"name"] ?: @"";
+        NSString *message = entry[@"message"] ?: @"";
+        if (compact) {
+            name = OGS65PreviewPart(name, 20, shortened);
+            message = OGS65PreviewPart(message, 64, shortened);
+        }
+        [lines addObject:name.length ?
+            [NSString stringWithFormat:@"\u2068%@\u2069: \u2068%@\u2069",name,message] : message];
+    }
+    return [lines componentsJoinedByString:compact ? @"\n" : @"\n\n"];
+}
+
 // RoomController.ShowScoreboard toggles its byte at +0xF8 in fps 3.4.0.
 // Sample the live chat component's RoomController reference, not a retained
 // managed object. Check the class identity and boolean range before use.
@@ -4127,6 +4191,7 @@ static void OGS62ChatUpdate(void *self, void *method) {
         os_unfair_lock_lock(&gOGS62ChatLock);
         gOGS64StockPanelKnown = panelKnown;
         gOGS64StockPanelVisible = panelVisible;
+        OGS65BindRecentRoomLocked(active ? room : 0, active ? actor : 0);
         gOGS62ActiveRoom = active ? room : 0;
         gOGS62ActiveActor = active ? actor : 0;
         gOGS62LastFrame = now;
@@ -4397,11 +4462,8 @@ static void OGS63ReceiveChat(void *self, void *sender, void *message, int32_t te
     SendChatRemoteFn original = __atomic_load_n(&gOGS63OriginalReceive, __ATOMIC_ACQUIRE);
     if (!original) return;
     __atomic_store_n(&gOGS63ArchiveSeen, 1u, __ATOMIC_RELEASE);
-    // With recording off, this is a strict pass-through; no string reads or file work.
-    if (!__atomic_load_n(&gOGS63ArchiveEnabled, __ATOMIC_ACQUIRE)) {
-        original(self, sender, message, team, isTeamChat, method);
-        return;
-    }
+    // Last-three preview is volatile and independent of archive recording.
+    // With recording off there is still no file work.
     @autoreleasepool {
         uintptr_t room = 0;
         int32_t actor = 0, master = 0;
@@ -4416,15 +4478,19 @@ static void OGS63ReceiveChat(void *self, void *sender, void *message, int32_t te
         }
         NSString *name = eligible ? OGS63ReadText(sender, 4096) : nil;
         NSString *text = eligible ? OGS63ReadText(message, 4096) : nil;
-        NSString *roomName = eligible ? OGS63RoomDisplayName(room) : nil;
+        BOOL recording = __atomic_load_n(&gOGS63ArchiveEnabled, __ATOMIC_ACQUIRE) != 0;
+        NSString *roomName = eligible && recording ? OGS63RoomDisplayName(room) : nil;
         original(self, sender, message, team, isTeamChat, method);
         uintptr_t afterRoom = 0;
         int32_t afterActor = 0, afterMaster = 0;
-        if (name.length && text.length &&
-            __atomic_load_n(&gOGS63ArchiveEnabled, __ATOMIC_ACQUIRE) &&
+        if (eligible && text.length &&
             OGSReadAutoRoom(&afterRoom, &afterActor, &afterMaster) &&
-            afterRoom == room && afterActor == actor)
-            OGS63ArchiveWrite(name, text, [NSDate date], roomName, room, actor);
+            afterRoom == room && afterActor == actor) {
+            OGS65RememberDeliveredChat(room, actor, name, text);
+            if (recording && name.length &&
+                __atomic_load_n(&gOGS63ArchiveEnabled, __ATOMIC_ACQUIRE))
+                OGS63ArchiveWrite(name, text, [NSDate date], roomName, room, actor);
+        }
     }
 }
 
@@ -4678,6 +4744,11 @@ static void OGSInstallHooks(void) {
     uintptr_t room = 0;
     int32_t actor = 0, master = 0;
     bool inRoom = OGSReadAutoRoom(&room, &actor, &master);
+    if (!inRoom) {
+        os_unfair_lock_lock(&gOGS62ChatLock);
+        OGS65BindRecentRoomLocked(0, 0);
+        os_unfair_lock_unlock(&gOGS62ChatLock);
+    }
     if (!self.quickChatShortcut) {
         self.quickChatShortcut = [self makeBtn:CGRectZero title:@"رسالة"
             bg:[UIColor colorWithWhite:0.12 alpha:0.90] action:@selector(openQuickChatComposer:)];
@@ -4725,9 +4796,12 @@ static void OGSInstallHooks(void) {
         [self showQuickNotice:@"أغلق قائمة اللعبة أولًا"];
         return;
     }
+    NSArray *recent = OGS65RecentChatSnapshot(room, actor);
+    BOOL shortened = NO;
+    NSString *preview = OGS65RecentChatText(recent, YES, &shortened);
+    NSString *subtitle = [NSString stringWithFormat:@"آخر %lu رسائل\n%@", (unsigned long)recent.count, preview];
     UIAlertController *dialog = [UIAlertController alertControllerWithTitle:@"إرسال رسالة"
-        message:@"العربية · الإيموجيات · الزخارف · نص طويل"
-        preferredStyle:UIAlertControllerStyleAlert];
+        message:subtitle preferredStyle:UIAlertControllerStyleAlert];
     [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.placeholder = @"اكتب رسالتك هنا";
         field.textAlignment = NSTextAlignmentNatural;
@@ -4735,6 +4809,38 @@ static void OGSInstallHooks(void) {
         field.autocorrectionType = UITextAutocorrectionTypeNo;
     }];
     __weak UITextField *input = dialog.textFields.firstObject;
+    if (shortened) {
+        [dialog addAction:[UIAlertAction actionWithTitle:@"عرض الرسائل كاملة" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) {
+                NSString *full = OGS65RecentChatText(recent, NO, nullptr);
+                UIViewController *page = [[UIViewController alloc] init];
+                page.title = @"آخر الرسائل";
+                page.view.backgroundColor = UIColor.systemBackgroundColor;
+                UITextView *body = [[UITextView alloc] initWithFrame:CGRectZero];
+                body.translatesAutoresizingMaskIntoConstraints = NO;
+                body.font = [UIFont systemFontOfSize:14];
+                body.editable = NO; body.selectable = YES; body.text = full;
+                [page.view addSubview:body];
+                UILayoutGuide *safe = page.view.safeAreaLayoutGuide;
+                [NSLayoutConstraint activateConstraints:@[
+                    [body.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8],
+                    [body.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
+                    [body.topAnchor constraintEqualToAnchor:safe.topAnchor],
+                    [body.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor]]];
+                page.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
+                    initWithTitle:@"إغلاق" style:UIBarButtonItemStyleDone target:self action:@selector(closeArchiveViewer:)];
+                UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:page];
+                navigation.modalPresentationStyle = UIModalPresentationFullScreen;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                    dispatch_get_main_queue(), ^{
+                        uintptr_t currentRoom = 0; int32_t currentActor = 0, currentMaster = 0;
+                        if (!root.presentedViewController &&
+                            OGSReadAutoRoom(&currentRoom, &currentActor, &currentMaster) &&
+                            currentRoom == room && currentActor == actor)
+                            [root presentViewController:navigation animated:YES completion:nil];
+                    });
+            }]];
+    }
     [dialog addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
     [dialog addAction:[UIAlertAction actionWithTitle:@"إرسال" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action) {
