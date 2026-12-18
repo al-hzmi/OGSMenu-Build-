@@ -14,8 +14,8 @@ def check(value, reason):
     if not value:
         raise AssertionError(reason)
 
-release = "OGS65" if 'self.titleLabel.text = @"OGS65";' in src else ("OGS64" if 'self.titleLabel.text = @"OGS64";' in src else ("OGS63" if 'self.titleLabel.text = @"OGS63";' in src else ("OGS60" if 'self.titleLabel.text = @"OGS60";' in src else "OGS59")))
-compact = release in ("OGS60", "OGS63", "OGS64", "OGS65")
+release = "OGS66" if 'self.titleLabel.text = @"OGS66";' in src else ("OGS65" if 'self.titleLabel.text = @"OGS65";' in src else ("OGS64" if 'self.titleLabel.text = @"OGS64";' in src else ("OGS63" if 'self.titleLabel.text = @"OGS63";' in src else ("OGS60" if 'self.titleLabel.text = @"OGS60";' in src else "OGS59"))))
+compact = release in ("OGS60", "OGS63", "OGS64", "OGS65", "OGS66")
 check(src.count(f'self.titleLabel.text = @"{release}";') == 2, "version labeling")
 start = src.index("- (void)setupMenu {")
 end = src.index("- (void)showQuickNotice:", start)
@@ -123,7 +123,7 @@ if compact:
     check(menu.count('@selector(showSelectedNameHistory:)') == 1,
           "duplicate history buttons")
     check('title:@"سجل الأسماء"' not in menu, "old full-size history button remains")
-    if release in ("OGS63", "OGS64", "OGS65"):
+    if release in ("OGS63", "OGS64", "OGS65", "OGS66"):
         check('CGRectMake(42, 5, 96, 18)' in menu and 'CGRectMake(143, 3, 105, 21)' in menu,
               "compact header and archive action must not overlap")
     else:
@@ -140,7 +140,7 @@ if compact:
     print("PASS history layout and host-only room privacy static invariants")
 
 
-if release in ("OGS63", "OGS64", "OGS65"):
+if release in ("OGS63", "OGS64", "OGS65", "OGS66"):
     check('action:@selector(openChatArchive:)' in menu, "archive menu missing")
     check('action:@selector(toggleSavedNames:)' in src, "personal name shortcut missing")
     check('setObject:names forKey:kOGS63SavedNamesKey' in src, "personal names not persisted")
@@ -149,7 +149,7 @@ if release in ("OGS63", "OGS64", "OGS65"):
     check('CGRectGetHeight(b) * 0.014' in src, "quick chat must align to original top button")
     check('kOGS63OriginalChatPreference' in src, "original chat must remain recoverable")
     check('96, 15)' in menu and '0.75 * NSEC_PER_SEC' in src, "compact toast metrics missing")
-    check('OGS62QueueChat(message, room, actor); // silent on every message' in src, "routine chat toast remains")
+    check(('OGS62QueueChat(message, self.room, self.actor)' if release == "OGS66" else 'OGS62QueueChat(message, room, actor); // silent on every message') in src, "routine chat toast remains")
     check('if (chatNotice.length) self.statusLabel.text = chatNotice' in src, "chat failures must stay in status")
     check('gOGS63ArchiveEnabled' in src and 'original(self, sender, message, team, isTeamChat, method);' in src,
           "archive must be opt-in and preserve original delivery")
@@ -159,7 +159,7 @@ if release in ("OGS63", "OGS64", "OGS65"):
     check('afterRoom == room && afterActor == actor' in src, "archive room identity guard missing")
     print("PASS OGS63 compact shortcut, saved names and archive static invariants")
 
-if release in ("OGS64", "OGS65"):
+if release in ("OGS64", "OGS65", "OGS66"):
     check('initWithActivityItems:@[copy]' in src and 'copyItemAtURL:source toURL:copy' in src,
           "archive must share a file snapshot, not a text string")
     check('share.popoverPresentationController.barButtonItem = sender' in src,
@@ -190,3 +190,27 @@ if release == "OGS65":
     check("OGS65RecentChatText(recent, NO, nullptr)" in src,
           "long messages must have full-text reader")
     print("PASS OGS65 bounded recent chat preview and room isolation static checks")
+
+if release == "OGS66":
+    check("kOGS66HistoryLimit = 50" in src and
+          "gOGS65RecentChat.count >= kOGS66HistoryLimit" in src and
+          "[gOGS65RecentChat removeObjectAtIndex:0]" in src,
+          "recent history must be bounded to 50 entries")
+    check("OGS65BindRecentRoomLocked(0, 0)" in src and
+          "gOGS65RecentRoom != room || gOGS65RecentActor != actor" in src,
+          "history must clear on room or actor change")
+    check("OGS65RememberDeliveredChat(room, actor, name, text);" in src and
+          "if (recording && name.length &&" in src,
+          "volatile history must remain independent of disk archive")
+    check("reverseObjectEnumerator" in src and "UITableViewAutomaticDimension" in src,
+          "history must be scrollable and newest first")
+    check('contextMenuConfigurationForRowAtIndexPath:' in src and
+          'UIPasteboard.generalPasteboard.string = message;' in src,
+          "long press must copy original message")
+    check("gOGS66HistoryNotificationPending" in src and
+          "self.history.dragging || self.history.decelerating" in src,
+          "history updates must coalesce and preserve reading position")
+    check("OGS62QueueChat(message, self.room, self.actor)" in src and
+          "self.composer.returnKeyType = UIReturnKeySend" in src,
+          "composer must preserve existing send path")
+    print("PASS OGS66 bounded scrollable chat, room isolation and native copy")
