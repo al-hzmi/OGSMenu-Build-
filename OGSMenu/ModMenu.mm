@@ -4208,6 +4208,7 @@ static volatile uint32_t gOGS63ArchiveInstalled = 0;
 static volatile uint32_t gOGS63ArchiveSeen = 0;
 static volatile uint32_t gOGS63ArchiveError = 0;
 static volatile uint32_t gOGS63ArchivePending = 0;
+static volatile uint64_t gOGS63ArchiveGeneration = 0;
 static NSString * const kOGS63ArchivePreference = @"ogs63.localChatArchive";
 static NSString * const kOGS63OriginalChatPreference = @"ogs63.showOriginalChat";
 static NSString * const kOGS63SavedNamesKey = @"ogs63.personalSavedNames";
@@ -4233,7 +4234,40 @@ static NSURL *OGS63ArchiveDirectory(void) {
     NSURL *base = [[fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
     return [base URLByAppendingPathComponent:@"OGSChatArchive" isDirectory:YES];
 }
-static void OGS63ArchiveWrite(NSString *sender, NSString *message, NSDate *date) {
+// RoomInfo.get_Name in fps 3.4.0 is a read of the room's string field.
+static NSString *OGS63RoomDisplayName(uintptr_t room) {
+    void *value = nullptr;
+    if (room && OGSReadPointer(room + 0x40u, &value)) {
+        NSString *name = OGS63ReadText(value, 4096);
+        if (name.length) return name;
+    }
+    return @"روم غير معروف";
+}
+
+// Keep a bounded, Unicode-safe filename component. Do not interpret a room
+// name as a path, and do not split a grapheme or an emoji sequence.
+static NSString *OGS63ArchiveRoomLabel(NSString *name) {
+    NSMutableCharacterSet *unsafe = [NSCharacterSet.controlCharacterSet mutableCopy];
+    [unsafe addCharactersInString:@"/\\:*?\"<>|"];
+    NSString *clean = [[name componentsSeparatedByCharactersInSet:unsafe]
+        componentsJoinedByString:@" "];
+    clean = [clean stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!clean.length) return @"روم غير معروف";
+    NSMutableString *bounded = [NSMutableString string];
+    __block NSUInteger bytes = 0;
+    [clean enumerateSubstringsInRange:NSMakeRange(0, clean.length)
+        options:NSStringEnumerationByComposedCharacterSequences
+        usingBlock:^(NSString *part, __unused NSRange range, __unused NSRange enclosing, BOOL *stop) {
+            NSUInteger count = [part lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+            if (bytes + count > 120u) { *stop = YES; return; }
+            [bounded appendString:part]; bytes += count;
+        }];
+    return bounded.length ? bounded : @"روم غير معروف";
+}
+
+static void OGS63ArchiveWrite(NSString *sender, NSString *message, NSDate *date,
+                              NSString *roomName, uintptr_t room, int32_t actor) {
+    uint64_t generation = __atomic_load_n(&gOGS63ArchiveGeneration, __ATOMIC_ACQUIRE);
     if (!sender.length || !message.length) return;
     uint32_t waiting = __atomic_add_fetch(&gOGS63ArchivePending, 1u, __ATOMIC_RELAXED);
     if (waiting > 128u) {
@@ -4259,10 +4293,37 @@ static void OGS63ArchiveWrite(NSString *sender, NSString *message, NSDate *date)
                     format.timeZone = NSTimeZone.localTimeZone;
                     format.dateFormat = @"yyyy-MM-dd";
                     NSString *day = [format stringFromDate:date];
+                    format.dateFormat = @"HH-mm-ss";
+                    NSString *fileTime = [format stringFromDate:date];
                     format.dateFormat = @"HH:mm:ss";
                     NSString *stamp = [format stringFromDate:date];
-                    NSURL *url = [dir URLByAppendingPathComponent:[day stringByAppendingPathExtension:@"txt"]];
+                    // State belongs exclusively to the serial archive queue.
+                    // New room, day, recording session or process gets a new file.
+                    static NSString *activeDay = nil, *activeName = nil;
+                    static NSURL *activeFile = nil;
+                    static uintptr_t activeRoom = 0;
+                    static int32_t activeActor = 0;
+                    static uint64_t activeGeneration = 0;
+                    NSString *label = OGS63ArchiveRoomLabel(roomName);
+                    if (!activeFile || activeRoom != room || activeActor != actor ||
+                        activeGeneration != generation || ![activeDay isEqualToString:day] ||
+                        ![activeName isEqualToString:roomName]) {
+                        NSString *base = [NSString stringWithFormat:@"%@ — %@ — %@", label, day, fileTime];
+                        NSURL *candidate = [dir URLByAppendingPathComponent:[base stringByAppendingPathExtension:@"txt"]];
+                        if ([fm fileExistsAtPath:candidate.path]) {
+                            NSString *suffix = [NSUUID.UUID.UUIDString substringToIndex:8];
+                            candidate = [dir URLByAppendingPathComponent:
+                                [[base stringByAppendingFormat:@" — %@",suffix] stringByAppendingPathExtension:@"txt"]];
+                        }
+                        activeFile = candidate;
+                        activeDay = [day copy]; activeName = [roomName copy];
+                        activeRoom = room; activeActor = actor; activeGeneration = generation;
+                    }
+                    NSURL *url = activeFile;
+                    BOOL newFile = ![fm fileExistsAtPath:url.path];
                     NSString *line = [NSString stringWithFormat:@"[%@] %@: %@\n", stamp, sender, message];
+                    if (newFile) line = [NSString stringWithFormat:
+                        @"الروم: %@\nبداية التسجيل: %@ %@\n\n%@", label, day, stamp, line];
                     NSData *bytes = [line dataUsingEncoding:NSUTF8StringEncoding];
                     if (!bytes) {
                         __atomic_store_n(&gOGS63ArchiveError, 1u, __ATOMIC_RELEASE);
@@ -4316,6 +4377,7 @@ static void OGS63ReceiveChat(void *self, void *sender, void *message, int32_t te
         }
         NSString *name = eligible ? OGS63ReadText(sender, 4096) : nil;
         NSString *text = eligible ? OGS63ReadText(message, 4096) : nil;
+        NSString *roomName = eligible ? OGS63RoomDisplayName(room) : nil;
         original(self, sender, message, team, isTeamChat, method);
         uintptr_t afterRoom = 0;
         int32_t afterActor = 0, afterMaster = 0;
@@ -4323,7 +4385,7 @@ static void OGS63ReceiveChat(void *self, void *sender, void *message, int32_t te
             __atomic_load_n(&gOGS63ArchiveEnabled, __ATOMIC_ACQUIRE) &&
             OGSReadAutoRoom(&afterRoom, &afterActor, &afterMaster) &&
             afterRoom == room && afterActor == actor)
-            OGS63ArchiveWrite(name, text, [NSDate date]);
+            OGS63ArchiveWrite(name, text, [NSDate date], roomName, room, actor);
     }
 }
 
@@ -4808,12 +4870,16 @@ static void OGSInstallHooks(void) {
     dispatch_async(OGS63ArchiveQueue(), ^{
         NSURL *directory = OGS63ArchiveDirectory();
         NSArray<NSURL *> *files = directory ? [NSFileManager.defaultManager
-            contentsOfDirectoryAtURL:directory includingPropertiesForKeys:nil
+            contentsOfDirectoryAtURL:directory includingPropertiesForKeys:@[NSURLContentModificationDateKey]
             options:NSDirectoryEnumerationSkipsHiddenFiles error:nil] : nil;
         NSMutableArray<NSURL *> *days = [NSMutableArray array];
         for (NSURL *url in files) if ([url.pathExtension isEqualToString:@"txt"]) [days addObject:url];
         [days sortUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
-            return [b.lastPathComponent compare:a.lastPathComponent];
+            NSDate *ad = nil, *bd = nil;
+            [a getResourceValue:&ad forKey:NSURLContentModificationDateKey error:nil];
+            [b getResourceValue:&bd forKey:NSURLContentModificationDateKey error:nil];
+            NSComparisonResult order = [(bd ?: NSDate.distantPast) compare:(ad ?: NSDate.distantPast)];
+            return order == NSOrderedSame ? [b.lastPathComponent compare:a.lastPathComponent] : order;
         }];
         dispatch_async(dispatch_get_main_queue(), ^{
             UIViewController *current = [self gameMainWindow].rootViewController;
@@ -4825,10 +4891,11 @@ static void OGSInstallHooks(void) {
             NSString *status = !enabled ? @"متوقف" : !installed ? @"مسار الاستقبال غير متاح" :
                 error ? @"حدث خطأ حفظ أو امتلأ ملف اليوم" : seen ? @"مفعّل" : @"بانتظار أول رسالة";
             UIAlertController *dialog = [UIAlertController alertControllerWithTitle:@"أرشيف الشات"
-                message:[NSString stringWithFormat:@"الحالة: %@\nحفظ محلي فقط للرسائل الظاهرة لحسابك، حسب اليوم. يستمر حتى إيقافه.",status]
+                message:[NSString stringWithFormat:@"الحالة: %@\nحفظ محلي للرسائل الظاهرة لحسابك حسب اسم الروم والتاريخ والوقت. يستمر حتى إيقافه.",status]
                 preferredStyle:UIAlertControllerStyleAlert];
             [dialog addAction:[UIAlertAction actionWithTitle:enabled ? @"إيقاف الحفظ" : @"بدء الحفظ"
                 style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                    __atomic_add_fetch(&gOGS63ArchiveGeneration,1u,__ATOMIC_ACQ_REL);
                     __atomic_store_n(&gOGS63ArchiveEnabled,enabled?0u:1u,__ATOMIC_RELEASE);
                     __atomic_store_n(&gOGS63ArchiveError,0u,__ATOMIC_RELEASE);
                     [NSUserDefaults.standardUserDefaults setBool:!enabled forKey:kOGS63ArchivePreference];
