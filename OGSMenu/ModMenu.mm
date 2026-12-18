@@ -4749,6 +4749,7 @@ static void OGSInstallHooks(void) {
 @property (strong, nonatomic) UITextField *composer;
 @property (strong, nonatomic) UILabel *status;
 @property (strong, nonatomic) UIView *panel;
+@property (strong, nonatomic) UIView *writingBar;
 @property (strong, nonatomic) NSLayoutConstraint *safeBottom;
 @property (copy, nonatomic) NSArray<NSDictionary<NSString *,NSString *> *> *entries;
 @property (assign, nonatomic) BOOL deferredRefresh;
@@ -4810,30 +4811,40 @@ static void OGSInstallHooks(void) {
     self.composer.borderStyle = UITextBorderStyleRoundedRect;
     self.composer.backgroundColor = UIColor.whiteColor;
     self.composer.textColor = UIColor.blackColor;
-    self.composer.font = [UIFont systemFontOfSize:13];
+    self.composer.font = [UIFont systemFontOfSize:17];
     self.composer.placeholder = @"اكتب رسالتك هنا";
     self.composer.textAlignment = NSTextAlignmentNatural;
     self.composer.autocorrectionType = UITextAutocorrectionTypeNo;
     self.composer.clearButtonMode = UITextFieldViewModeWhileEditing;
     self.composer.returnKeyType = UIReturnKeySend;
     self.composer.delegate = self;
-    self.composer.keyboardAppearance = UIKeyboardAppearanceDark;
+    self.composer.keyboardAppearance = UIKeyboardAppearanceDefault;
+    [self.composer setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [self.composer setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     UIButton *send = [UIButton buttonWithType:UIButtonTypeSystem];
     [send setTitle:@"إرسال" forState:UIControlStateNormal];
-    send.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    send.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    [send setTitleColor:[UIColor colorWithRed:0 green:.48 blue:1 alpha:1] forState:UIControlStateNormal];
     [send addTarget:self action:@selector(sendChat) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *input = [[UIStackView alloc] initWithArrangedSubviews:@[self.composer,send]];
     input.axis = UILayoutConstraintAxisHorizontal;
     input.spacing = 6;
     input.alignment = UIStackViewAlignmentFill;
+    // OGS67: independent full-width composer, anchored directly above keyboard.
+    self.writingBar = [[UIView alloc] init];
+    self.writingBar.translatesAutoresizingMaskIntoConstraints = NO;
+    self.writingBar.backgroundColor = [UIColor colorWithRed:.91 green:.91 blue:.93 alpha:.97];
+    [self.view addSubview:self.writingBar];
+    input.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.writingBar addSubview:input];
 
-    UIStackView *layout = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.history,input]];
+    UIStackView *layout = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.history]];
     layout.translatesAutoresizingMaskIntoConstraints = NO;
     layout.axis = UILayoutConstraintAxisVertical;
     layout.spacing = 3;
     [self.panel addSubview:layout];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    self.safeBottom = [self.panel.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-5];
+    self.safeBottom = [self.writingBar.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor];
     self.safeBottom.priority = UILayoutPriorityDefaultHigh;
     NSLayoutConstraint *width = [self.panel.widthAnchor constraintEqualToConstant:420];
     width.priority = UILayoutPriorityDefaultHigh;
@@ -4842,6 +4853,14 @@ static void OGSInstallHooks(void) {
         [self.panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-12],
         width,
         [self.panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:5],
+        [self.panel.bottomAnchor constraintEqualToAnchor:self.writingBar.topAnchor constant:-4],
+        [self.writingBar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.writingBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.writingBar.heightAnchor constraintEqualToConstant:42],
+        [input.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8],
+        [input.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
+        [input.topAnchor constraintEqualToAnchor:self.writingBar.topAnchor constant:4],
+        [input.bottomAnchor constraintEqualToAnchor:self.writingBar.bottomAnchor constant:-4],
         self.safeBottom,
         [layout.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:6],
         [layout.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-6],
@@ -4850,10 +4869,9 @@ static void OGSInstallHooks(void) {
         [header.heightAnchor constraintEqualToConstant:26],
         [close.widthAnchor constraintEqualToConstant:52],
         [hideKeyboard.widthAnchor constraintEqualToConstant:32],
-        [input.heightAnchor constraintEqualToConstant:32],
-        [send.widthAnchor constraintEqualToConstant:50]]];
+        [send.widthAnchor constraintEqualToConstant:60]]];
     if (@available(iOS 15.0, *)) {
-        [self.panel.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-4].active = YES;
+        [self.writingBar.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor].active = YES;
     }
     self.entries = @[];
 }
@@ -4887,7 +4905,7 @@ static void OGSInstallHooks(void) {
     CGRect frame = [self.view convertRect:screen fromView:nil];
     CGFloat overlap = [note.name isEqualToString:UIKeyboardWillHideNotification] ? 0 :
         MAX(0,CGRectGetMaxY(self.view.bounds)-CGRectGetMinY(frame)-self.view.safeAreaInsets.bottom);
-    self.safeBottom.constant = -5-overlap;
+    self.safeBottom.constant = -overlap;
     [UIView animateWithDuration:[note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue]
         animations:^{ [self.view layoutIfNeeded]; }];
 }
