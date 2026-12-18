@@ -235,3 +235,17 @@ if release == "OGS67":
     for forbidden in ("beginBackgroundTaskWithName:", "AVAudioPlayer", "ReconnectAndRejoin", "NSTimer", "LeaveRoom"):
         check(forbidden not in tune, "unexpected background execution or reconnect mechanism: " + forbidden)
     print("PASS OGS67 finite background timeout and lifecycle diagnostics")
+
+if release == "OGS67":
+    check("self.writingBar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor" in src and
+          "self.writingBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor" in src,
+          "composer strip must span full screen width")
+    check("self.writingBar.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor" in src,
+          "composer must remain above native keyboard")
+    check("initWithArrangedSubviews:@[header,self.history]" in src and
+          "[self.writingBar addSubview:input]" in src,
+          "history and full width composer must remain separate")
+    check("self.composer.font = [UIFont systemFontOfSize:17]" in src and
+          "self.composer.keyboardAppearance = UIKeyboardAppearanceDefault" in src,
+          "writing bar should use readable text and native keyboard appearance")
+    print("PASS OGS67 full-width composer strip and history separation")
