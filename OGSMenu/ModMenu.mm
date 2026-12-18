@@ -4042,18 +4042,36 @@ static double gOGS62QueuedAt = 0, gOGS62LastFrame = 0;
 static bool gOGS64StockPanelVisible = false; // gOGS62ChatLock; visibility only
 static bool gOGS64StockPanelKnown = false;
 
-// OGS65: a bounded, volatile preview of the last three messages delivered
+// OGS66: a bounded, volatile history of the last 50 messages delivered
 // to this client in this room. Independent of persistent archive settings.
 // Protected by gOGS62ChatLock. No network requests or file writes here.
 static NSMutableArray<NSDictionary<NSString *, NSString *> *> *gOGS65RecentChat = nil;
 static uintptr_t gOGS65RecentRoom = 0;
 static int32_t gOGS65RecentActor = 0;
+static const NSUInteger kOGS66HistoryLimit = 50;
+static NSString * const kOGS66HistoryChanged = @"ogs66.recent-chat-changed";
+static volatile uint32_t gOGS66HistoryViewer = 0;
+static volatile uint32_t gOGS66HistoryNotificationPending = 0;
+
+// Coalesce UI notifications. No work is scheduled unless the history is open.
+static void OGS66SignalHistoryChanged(void) {
+    if (!__atomic_load_n(&gOGS66HistoryViewer, __ATOMIC_ACQUIRE)) return;
+    uint32_t expected = 0;
+    if (!__atomic_compare_exchange_n(&gOGS66HistoryNotificationPending, &expected, 1u,
+        false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __atomic_store_n(&gOGS66HistoryNotificationPending, 0u, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&gOGS66HistoryViewer, __ATOMIC_ACQUIRE))
+            [NSNotificationCenter.defaultCenter postNotificationName:kOGS66HistoryChanged object:nil];
+    });
+}
 
 static void OGS65BindRecentRoomLocked(uintptr_t room, int32_t actor) {
     if (gOGS65RecentRoom != room || gOGS65RecentActor != actor) {
         gOGS65RecentChat = nil;
         gOGS65RecentRoom = room;
         gOGS65RecentActor = actor;
+        OGS66SignalHistoryChanged();
     }
 }
 static void OGS65RememberDeliveredChat(uintptr_t room, int32_t actor, NSString *name, NSString *message) {
@@ -4061,10 +4079,11 @@ static void OGS65RememberDeliveredChat(uintptr_t room, int32_t actor, NSString *
     NSDictionary *entry = @{@"name":name ?: @"", @"message":message};
     os_unfair_lock_lock(&gOGS62ChatLock);
     OGS65BindRecentRoomLocked(room, actor);
-    if (!gOGS65RecentChat) gOGS65RecentChat = [NSMutableArray arrayWithCapacity:3];
-    if (gOGS65RecentChat.count >= 3) [gOGS65RecentChat removeObjectAtIndex:0];
+    if (!gOGS65RecentChat) gOGS65RecentChat = [NSMutableArray arrayWithCapacity:kOGS66HistoryLimit];
+    if (gOGS65RecentChat.count >= kOGS66HistoryLimit) [gOGS65RecentChat removeObjectAtIndex:0];
     [gOGS65RecentChat addObject:entry];
     os_unfair_lock_unlock(&gOGS62ChatLock);
+    OGS66SignalHistoryChanged();
 }
 static NSArray<NSDictionary<NSString *, NSString *> *> *OGS65RecentChatSnapshot(uintptr_t room, int32_t actor) {
     os_unfair_lock_lock(&gOGS62ChatLock);
@@ -4073,39 +4092,6 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *OGS65RecentChatSnapshot(
     os_unfair_lock_unlock(&gOGS62ChatLock);
     return snapshot ?: @[];
 }
-static NSString *OGS65PreviewPart(NSString *value, NSUInteger limit, BOOL *shortened) {
-    NSString *singleLine = [[value componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]
-        componentsJoinedByString:@" "];
-    NSMutableString *out = [NSMutableString string];
-    __block NSUInteger count = 0;
-    __block BOOL clipped = NO;
-    [singleLine enumerateSubstringsInRange:NSMakeRange(0, singleLine.length)
-        options:NSStringEnumerationByComposedCharacterSequences
-        usingBlock:^(NSString *part, __unused NSRange range, __unused NSRange enclosing, BOOL *stop) {
-            if (count >= limit) { clipped = YES; *stop = YES; return; }
-            [out appendString:part]; ++count;
-        }];
-    if (clipped) [out appendString:@"…"];
-    if (clipped || ![singleLine isEqualToString:value]) *shortened = YES;
-    return out;
-}
-static NSString *OGS65RecentChatText(NSArray<NSDictionary<NSString *, NSString *> *> *entries,
-                                    BOOL compact, BOOL *shortened) {
-    if (!entries.count) return @"لا توجد رسائل مستلمة بعد";
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithCapacity:3];
-    for (NSDictionary *entry in entries) {
-        NSString *name = entry[@"name"] ?: @"";
-        NSString *message = entry[@"message"] ?: @"";
-        if (compact) {
-            name = OGS65PreviewPart(name, 20, shortened);
-            message = OGS65PreviewPart(message, 64, shortened);
-        }
-        [lines addObject:name.length ?
-            [NSString stringWithFormat:@"\u2068%@\u2069: \u2068%@\u2069",name,message] : message];
-    }
-    return [lines componentsJoinedByString:compact ? @"\n" : @"\n\n"];
-}
-
 // RoomController.ShowScoreboard toggles its byte at +0xF8 in fps 3.4.0.
 // Sample the live chat component's RoomController reference, not a retained
 // managed object. Check the class identity and boolean range before use.
@@ -4462,7 +4448,7 @@ static void OGS63ReceiveChat(void *self, void *sender, void *message, int32_t te
     SendChatRemoteFn original = __atomic_load_n(&gOGS63OriginalReceive, __ATOMIC_ACQUIRE);
     if (!original) return;
     __atomic_store_n(&gOGS63ArchiveSeen, 1u, __ATOMIC_RELEASE);
-    // Last-three preview is volatile and independent of archive recording.
+    // Last-50 history is volatile and independent of archive recording.
     // With recording off there is still no file work.
     @autoreleasepool {
         uintptr_t room = 0;
@@ -4650,6 +4636,276 @@ static void OGSInstallHooks(void) {
 // ============================================================
 // MARK: - ModMenu UI Implementation
 // ============================================================
+// OGS66: native, self-sizing chat history; long-press copies the exact text.
+@interface OGS66ChatCell : UITableViewCell
+@property (strong, nonatomic) UILabel *senderLabel;
+@property (strong, nonatomic) UILabel *messageLabel;
+@end
+@implementation OGS66ChatCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    if ((self = [super initWithStyle:style reuseIdentifier:reuseIdentifier])) {
+        self.backgroundColor = UIColor.clearColor;
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        self.senderLabel = [[UILabel alloc] init];
+        self.senderLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
+        self.senderLabel.textColor = [UIColor colorWithWhite:0.67 alpha:1];
+        self.senderLabel.numberOfLines = 0;
+        self.senderLabel.textAlignment = NSTextAlignmentNatural;
+        self.messageLabel = [[UILabel alloc] init];
+        self.messageLabel.font = [UIFont systemFontOfSize:13];
+        self.messageLabel.textColor = UIColor.whiteColor;
+        self.messageLabel.numberOfLines = 0;
+        self.messageLabel.lineBreakMode = NSLineBreakByCharWrapping;
+        self.messageLabel.textAlignment = NSTextAlignmentNatural;
+        UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[self.senderLabel,self.messageLabel]];
+        stack.axis = UILayoutConstraintAxisVertical;
+        stack.spacing = 2;
+        stack.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.contentView addSubview:stack];
+        [NSLayoutConstraint activateConstraints:@[
+            [stack.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:10],
+            [stack.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-10],
+            [stack.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:5],
+            [stack.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-5]]];
+    }
+    return self;
+}
+@end
+
+@interface OGS66ChatController : UIViewController <UITableViewDataSource,UITableViewDelegate,UITextFieldDelegate>
+@property (assign, nonatomic) uintptr_t room;
+@property (assign, nonatomic) int32_t actor;
+@property (strong, nonatomic) UITableView *history;
+@property (strong, nonatomic) UITextField *composer;
+@property (strong, nonatomic) UILabel *status;
+@property (strong, nonatomic) UIView *panel;
+@property (strong, nonatomic) NSLayoutConstraint *safeBottom;
+@property (copy, nonatomic) NSArray<NSDictionary<NSString *,NSString *> *> *entries;
+@property (assign, nonatomic) BOOL deferredRefresh;
+@property (assign, nonatomic) BOOL closing;
+@property (assign, nonatomic) BOOL focusedOnce;
+@end
+
+@implementation OGS66ChatController
+- (BOOL)roomIsCurrent {
+    uintptr_t currentRoom = 0; int32_t currentActor = 0, master = 0;
+    return OGSReadAutoRoom(&currentRoom,&currentActor,&master) &&
+        currentRoom == self.room && currentActor == self.actor;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:.24];
+    self.panel = [[UIView alloc] init];
+    self.panel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.panel.backgroundColor = [UIColor colorWithRed:.09 green:.10 blue:.12 alpha:.98];
+    self.panel.layer.cornerRadius = 12;
+    self.panel.layer.borderWidth = .5;
+    self.panel.layer.borderColor = [UIColor colorWithWhite:.7 alpha:.35].CGColor;
+    self.panel.clipsToBounds = YES;
+    [self.view addSubview:self.panel];
+
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    [close setTitle:@"إغلاق" forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    [close addTarget:self action:@selector(closeChat) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *hideKeyboard = [UIButton buttonWithType:UIButtonTypeSystem];
+    [hideKeyboard setTitle:@"⌄" forState:UIControlStateNormal];
+    hideKeyboard.titleLabel.font = [UIFont boldSystemFontOfSize:20];
+    hideKeyboard.accessibilityLabel = @"إخفاء لوحة المفاتيح";
+    [hideKeyboard addTarget:self action:@selector(hideKeyboard) forControlEvents:UIControlEventTouchUpInside];
+    self.status = [[UILabel alloc] init];
+    self.status.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    self.status.textColor = UIColor.whiteColor;
+    self.status.textAlignment = NSTextAlignmentCenter;
+    self.status.adjustsFontSizeToFitWidth = YES;
+    self.status.minimumScaleFactor = .8;
+    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[close,self.status,hideKeyboard]];
+    header.axis = UILayoutConstraintAxisHorizontal;
+    header.alignment = UIStackViewAlignmentCenter;
+    header.spacing = 6;
+
+    self.history = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.history.backgroundColor = UIColor.clearColor;
+    self.history.separatorColor = [UIColor colorWithWhite:1 alpha:.10];
+    self.history.rowHeight = UITableViewAutomaticDimension;
+    self.history.estimatedRowHeight = 46;
+    self.history.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.history.alwaysBounceVertical = YES;
+    self.history.dataSource = self;
+    self.history.delegate = self;
+    [self.history registerClass:OGS66ChatCell.class forCellReuseIdentifier:@"chat"];
+    self.history.tableFooterView = [[UIView alloc] initWithFrame:CGRectZero];
+
+    self.composer = [[UITextField alloc] init];
+    self.composer.borderStyle = UITextBorderStyleRoundedRect;
+    self.composer.backgroundColor = UIColor.whiteColor;
+    self.composer.textColor = UIColor.blackColor;
+    self.composer.font = [UIFont systemFontOfSize:13];
+    self.composer.placeholder = @"اكتب رسالتك هنا";
+    self.composer.textAlignment = NSTextAlignmentNatural;
+    self.composer.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.composer.clearButtonMode = UITextFieldViewModeWhileEditing;
+    self.composer.returnKeyType = UIReturnKeySend;
+    self.composer.delegate = self;
+    self.composer.keyboardAppearance = UIKeyboardAppearanceDark;
+    UIButton *send = [UIButton buttonWithType:UIButtonTypeSystem];
+    [send setTitle:@"إرسال" forState:UIControlStateNormal];
+    send.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    [send addTarget:self action:@selector(sendChat) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *input = [[UIStackView alloc] initWithArrangedSubviews:@[self.composer,send]];
+    input.axis = UILayoutConstraintAxisHorizontal;
+    input.spacing = 6;
+    input.alignment = UIStackViewAlignmentFill;
+
+    UIStackView *layout = [[UIStackView alloc] initWithArrangedSubviews:@[header,self.history,input]];
+    layout.translatesAutoresizingMaskIntoConstraints = NO;
+    layout.axis = UILayoutConstraintAxisVertical;
+    layout.spacing = 3;
+    [self.panel addSubview:layout];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    self.safeBottom = [self.panel.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-5];
+    self.safeBottom.priority = UILayoutPriorityDefaultHigh;
+    NSLayoutConstraint *width = [self.panel.widthAnchor constraintEqualToConstant:420];
+    width.priority = UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [self.panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-12],
+        width,
+        [self.panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:5],
+        self.safeBottom,
+        [layout.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:6],
+        [layout.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-6],
+        [layout.topAnchor constraintEqualToAnchor:self.panel.topAnchor constant:4],
+        [layout.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-5],
+        [header.heightAnchor constraintEqualToConstant:26],
+        [close.widthAnchor constraintEqualToConstant:52],
+        [hideKeyboard.widthAnchor constraintEqualToConstant:32],
+        [input.heightAnchor constraintEqualToConstant:32],
+        [send.widthAnchor constraintEqualToConstant:50]]];
+    if (@available(iOS 15.0, *)) {
+        [self.panel.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-4].active = YES;
+    } else {
+        self.safeBottom.priority = UILayoutPriorityRequired;
+    }
+    self.entries = @[];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(historyChanged:)
+        name:kOGS66HistoryChanged object:nil];
+    if (@available(iOS 15.0, *)) {} else {
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardChanged:)
+            name:UIKeyboardWillChangeFrameNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardChanged:)
+            name:UIKeyboardWillHideNotification object:nil];
+    }
+    __atomic_store_n(&gOGS66HistoryViewer,1u,__ATOMIC_RELEASE);
+    [self refreshHistory];
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (!self.focusedOnce && !self.closing) {
+        self.focusedOnce = YES;
+        [self.composer becomeFirstResponder];
+    }
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    __atomic_store_n(&gOGS66HistoryViewer,0u,__ATOMIC_RELEASE);
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+- (void)keyboardChanged:(NSNotification *)note {
+    CGRect screen = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect frame = [self.view convertRect:screen fromView:nil];
+    CGFloat overlap = [note.name isEqualToString:UIKeyboardWillHideNotification] ? 0 :
+        MAX(0,CGRectGetMaxY(self.view.bounds)-CGRectGetMinY(frame)-self.view.safeAreaInsets.bottom);
+    self.safeBottom.constant = -5-overlap;
+    [UIView animateWithDuration:[note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue]
+        animations:^{ [self.view layoutIfNeeded]; }];
+}
+- (void)historyChanged:(NSNotification *)note {
+    (void)note;
+    [self refreshHistory];
+}
+- (void)refreshHistory {
+    if (self.closing) return;
+    if (![self roomIsCurrent]) { self.entries = @[]; [self.history reloadData]; [self closeChat]; return; }
+    if (self.history.dragging || self.history.decelerating) { self.deferredRefresh = YES; return; }
+    self.deferredRefresh = NO;
+    NSArray *newest = [[OGS65RecentChatSnapshot(self.room,self.actor) reverseObjectEnumerator] allObjects];
+    if ([self.entries isEqualToArray:newest] && self.status.text.length) return;
+    NSIndexPath *first = [self.history indexPathsForVisibleRows].firstObject;
+    BOOL atTop = self.history.contentOffset.y <= 4;
+    NSDictionary *anchor = first && first.row < (NSInteger)self.entries.count ? self.entries[first.row] : nil;
+    CGFloat inset = first ? self.history.contentOffset.y-[self.history rectForRowAtIndexPath:first].origin.y : 0;
+    self.entries = newest;
+    self.status.text = newest.count ? [NSString stringWithFormat:@"آخر %lu رسالة",(unsigned long)newest.count] : @"لا توجد رسائل بعد";
+    [self.history reloadData];
+    [self.history layoutIfNeeded];
+    if (atTop) [self.history setContentOffset:CGPointZero animated:NO];
+    else if (anchor) {
+        NSUInteger row = [newest indexOfObjectIdenticalTo:anchor];
+        if (row != NSNotFound) {
+            CGRect r = [self.history rectForRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0]];
+            CGFloat maximum = MAX(0,self.history.contentSize.height-CGRectGetHeight(self.history.bounds));
+            [self.history setContentOffset:CGPointMake(0,MAX(0,MIN(maximum,r.origin.y+inset))) animated:NO];
+        }
+    }
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    (void)tableView; (void)section; return (NSInteger)self.entries.count;
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    OGS66ChatCell *cell = (OGS66ChatCell *)[tableView dequeueReusableCellWithIdentifier:@"chat" forIndexPath:indexPath];
+    NSDictionary *entry = self.entries[indexPath.row];
+    NSString *name = entry[@"name"] ?: @"";
+    cell.senderLabel.text = name;
+    cell.senderLabel.hidden = !name.length;
+    cell.messageLabel.text = entry[@"message"] ?: @"";
+    return cell;
+}
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView
+    contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath point:(CGPoint)point API_AVAILABLE(ios(13.0)) {
+    (void)tableView; (void)point;
+    if (indexPath.row >= (NSInteger)self.entries.count) return nil;
+    NSString *message = [self.entries[indexPath.row][@"message"] copy];
+    __weak OGS66ChatController *weakSelf = self;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil
+        actionProvider:^UIMenu *(__unused NSArray<UIMenuElement *> *suggested) {
+            UIAction *copy = [UIAction actionWithTitle:@"نسخ الرسالة" image:nil identifier:nil
+                handler:^(__unused UIAction *action) {
+                    OGS66ChatController *strongSelf = weakSelf;
+                    if (strongSelf && !strongSelf.closing && [strongSelf roomIsCurrent])
+                        UIPasteboard.generalPasteboard.string = message;
+                }];
+            return [UIMenu menuWithTitle:@"" children:@[copy]];
+        }];
+}
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    (void)scrollView; if (!decelerate && self.deferredRefresh) [self refreshHistory];
+}
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    (void)scrollView; if (self.deferredRefresh) [self refreshHistory];
+}
+- (void)hideKeyboard { [self.composer resignFirstResponder]; }
+- (void)closeChat {
+    if (self.closing) return;
+    self.closing = YES;
+    [self.view endEditing:YES];
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)sendChat {
+    if (self.closing) return;
+    if (![self roomIsCurrent]) { [self closeChat]; return; }
+    NSString *message = self.composer.text ?: @"";
+    if (OGS62QueueChat(message, self.room, self.actor)) { [self closeChat]; }
+    else self.status.text = @"تعذر الإرسال · أعد المحاولة";
+}
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    (void)textField; [self sendChat]; return NO;
+}
+@end
+
 @implementation OGSModMenu
 + (instancetype)sharedInstance {
     static OGSModMenu *inst = nil;
@@ -4796,58 +5052,10 @@ static void OGSInstallHooks(void) {
         [self showQuickNotice:@"أغلق قائمة اللعبة أولًا"];
         return;
     }
-    NSArray *recent = OGS65RecentChatSnapshot(room, actor);
-    BOOL shortened = NO;
-    NSString *preview = OGS65RecentChatText(recent, YES, &shortened);
-    NSString *subtitle = [NSString stringWithFormat:@"آخر %lu رسائل\n%@", (unsigned long)recent.count, preview];
-    UIAlertController *dialog = [UIAlertController alertControllerWithTitle:@"إرسال رسالة"
-        message:subtitle preferredStyle:UIAlertControllerStyleAlert];
-    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"اكتب رسالتك هنا";
-        field.textAlignment = NSTextAlignmentNatural;
-        field.clearButtonMode = UITextFieldViewModeWhileEditing;
-        field.autocorrectionType = UITextAutocorrectionTypeNo;
-    }];
-    __weak UITextField *input = dialog.textFields.firstObject;
-    if (shortened) {
-        [dialog addAction:[UIAlertAction actionWithTitle:@"عرض الرسائل كاملة" style:UIAlertActionStyleDefault
-            handler:^(__unused UIAlertAction *action) {
-                NSString *full = OGS65RecentChatText(recent, NO, nullptr);
-                UIViewController *page = [[UIViewController alloc] init];
-                page.title = @"آخر الرسائل";
-                page.view.backgroundColor = UIColor.systemBackgroundColor;
-                UITextView *body = [[UITextView alloc] initWithFrame:CGRectZero];
-                body.translatesAutoresizingMaskIntoConstraints = NO;
-                body.font = [UIFont systemFontOfSize:14];
-                body.editable = NO; body.selectable = YES; body.text = full;
-                [page.view addSubview:body];
-                UILayoutGuide *safe = page.view.safeAreaLayoutGuide;
-                [NSLayoutConstraint activateConstraints:@[
-                    [body.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8],
-                    [body.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
-                    [body.topAnchor constraintEqualToAnchor:safe.topAnchor],
-                    [body.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor]]];
-                page.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
-                    initWithTitle:@"إغلاق" style:UIBarButtonItemStyleDone target:self action:@selector(closeArchiveViewer:)];
-                UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:page];
-                navigation.modalPresentationStyle = UIModalPresentationFullScreen;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
-                    dispatch_get_main_queue(), ^{
-                        uintptr_t currentRoom = 0; int32_t currentActor = 0, currentMaster = 0;
-                        if (!root.presentedViewController &&
-                            OGSReadAutoRoom(&currentRoom, &currentActor, &currentMaster) &&
-                            currentRoom == room && currentActor == actor)
-                            [root presentViewController:navigation animated:YES completion:nil];
-                    });
-            }]];
-    }
-    [dialog addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
-    [dialog addAction:[UIAlertAction actionWithTitle:@"إرسال" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *action) {
-            NSString *message = input.text ?: @"";
-            OGS62QueueChat(message, room, actor); // silent on every message
-        }]];
-    [root presentViewController:dialog animated:YES completion:nil];
+    OGS66ChatController *chat = [[OGS66ChatController alloc] init];
+    chat.room = room; chat.actor = actor;
+    chat.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    [root presentViewController:chat animated:YES completion:nil];
 }
 
 - (void)updatePersonalShortcutsInWindow:(UIWindow *)window {
