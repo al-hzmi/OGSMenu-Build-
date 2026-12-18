@@ -1504,6 +1504,8 @@ static void OGSProcessSpeed(void) {
 @property (strong, nonatomic) UIButton *quickChatShortcut;
 @property (strong, nonatomic) UIButton *savedNamesShortcut;
 @property (strong, nonatomic) UIView *savedNamesPanel;
+@property (assign, nonatomic) CGFloat savedNamesContentHeight;
+@property (strong, nonatomic) NSURL *openedArchiveURL;
 @property (strong, nonatomic) UIButton *archiveButton;
 @property (strong, nonatomic) CAGradientLayer *quickChatGradient;
 @property (strong, nonatomic) NSArray<NSString *> *displayedSavedNames;
@@ -4037,6 +4039,39 @@ static NSString *gOGS62PendingMessage = nil;
 static uintptr_t gOGS62PendingRoom = 0, gOGS62ActiveRoom = 0;
 static int32_t gOGS62PendingActor = 0, gOGS62ActiveActor = 0;
 static double gOGS62QueuedAt = 0, gOGS62LastFrame = 0;
+static bool gOGS64StockPanelVisible = false; // gOGS62ChatLock; visibility only
+static bool gOGS64StockPanelKnown = false;
+
+// RoomController.ShowScoreboard toggles its byte at +0xF8 in fps 3.4.0.
+// Sample the live chat component's RoomController reference, not a retained
+// managed object. Check the class identity and boolean range before use.
+static bool OGS64SampleStockPanel(void *chat, bool *shown) {
+    uintptr_t controller = 0, cache = 0, expectedClass = 0, actualClass = 0;
+    uint8_t scoreboard = 0, buy = 0, options = 0;
+    if (!chat ||
+        !OGSReadMemory((uintptr_t)chat + 0x128u, &controller, sizeof(controller)) ||
+        controller < 0x100000000ULL ||
+        !OGSReadMemory(OGSResolveRVA(0x02813CE8u), &cache, sizeof(cache)) || !cache ||
+        !OGSReadMemory(cache + (uintptr_t)4640u * sizeof(void *), &expectedClass, sizeof(expectedClass)) ||
+        !expectedClass || !OGSReadMemory(controller, &actualClass, sizeof(actualClass)) ||
+        actualClass != expectedClass ||
+        !OGSReadMemory(controller + 0xF8u, &scoreboard, sizeof(scoreboard)) ||
+        !OGSReadMemory(controller + 0xFCu, &buy, sizeof(buy)) ||
+        !OGSReadMemory(controller + 0xFDu, &options, sizeof(options)) ||
+        scoreboard > 1 || buy > 1 || options > 1) return false;
+    *shown = scoreboard || buy || options;
+    return true;
+}
+
+static bool OGS64ShouldHideShortcuts(uintptr_t room, int32_t actor) {
+    double now = CFAbsoluteTimeGetCurrent();
+    os_unfair_lock_lock(&gOGS62ChatLock);
+    bool hide = gOGS64StockPanelKnown && gOGS64StockPanelVisible &&
+        gOGS62ActiveRoom == room && gOGS62ActiveActor == actor &&
+        now >= gOGS62LastFrame && now - gOGS62LastFrame <= 2.0;
+    os_unfair_lock_unlock(&gOGS62ChatLock);
+    return hide;
+}
 static NSString *gOGS62Notice = nil;
 static uint64_t gOGS62NoticeVersion = 0;
 
@@ -4086,8 +4121,12 @@ static void OGS62ChatUpdate(void *self, void *method) {
         uintptr_t room = 0;
         int32_t actor = 0, master = 0;
         bool active = self && OGSReadAutoRoom(&room, &actor, &master);
+        bool panelVisible = false;
+        bool panelKnown = active && OGS64SampleStockPanel(self, &panelVisible);
         double now = CFAbsoluteTimeGetCurrent();
         os_unfair_lock_lock(&gOGS62ChatLock);
+        gOGS64StockPanelKnown = panelKnown;
+        gOGS64StockPanelVisible = panelVisible;
         gOGS62ActiveRoom = active ? room : 0;
         gOGS62ActiveActor = active ? actor : 0;
         gOGS62LastFrame = now;
@@ -4669,6 +4708,7 @@ static void OGSInstallHooks(void) {
     self.quickChatShortcut.frame = CGRectMake(x, y, w, h);
     self.quickChatGradient.frame = self.quickChatShortcut.bounds;
     self.quickChatShortcut.hidden = !inRoom || CGRectGetWidth(b) <= CGRectGetHeight(b) ||
+        OGS64ShouldHideShortcuts(room, actor) ||
         window.rootViewController.presentedViewController != nil ||
         [NSUserDefaults.standardUserDefaults boolForKey:kOGS63OriginalChatPreference];
     if (!self.quickChatShortcut.hidden) [window bringSubviewToFront:self.quickChatShortcut];
@@ -4680,8 +4720,9 @@ static void OGSInstallHooks(void) {
     int32_t actor = 0, master = 0;
     UIViewController *root = [self gameMainWindow].rootViewController;
     if (!root || root.presentedViewController ||
-        !OGSReadAutoRoom(&room, &actor, &master)) {
-        [self showQuickNotice:@"ادخل رومًا فعليًا أولًا"];
+        !OGSReadAutoRoom(&room, &actor, &master) ||
+        OGS64ShouldHideShortcuts(room, actor)) {
+        [self showQuickNotice:@"أغلق قائمة اللعبة أولًا"];
         return;
     }
     UIAlertController *dialog = [UIAlertController alertControllerWithTitle:@"إرسال رسالة"
@@ -4725,14 +4766,15 @@ static void OGSInstallHooks(void) {
     uintptr_t room = 0; int32_t actor = 0, master = 0;
     BOOL visible = CGRectGetWidth(bounds) > CGRectGetHeight(bounds) &&
         OGSReadAutoRoom(&room, &actor, &master) &&
+        !OGS64ShouldHideShortcuts(room, actor) &&
         !window.rootViewController.presentedViewController;
     self.savedNamesShortcut.hidden = !visible;
     if (!visible) { [self.savedNamesPanel removeFromSuperview]; self.savedNamesPanel = nil; }
     else {
         [window bringSubviewToFront:self.savedNamesShortcut];
         if (self.savedNamesPanel) {
-            CGFloat width = MIN(220, CGRectGetWidth(safe)-8);
-            CGFloat height = MIN(CGRectGetHeight(safe)-36, MIN(224, 42 + 27 * MAX(1, self.displayedSavedNames.count)));
+            CGFloat width = MIN(144, CGRectGetWidth(safe)-8);
+            CGFloat height = MIN(CGRectGetHeight(safe)-36, MIN(224, self.savedNamesContentHeight + 38));
             self.savedNamesPanel.frame = CGRectMake(CGRectGetMinX(safe)+4,
                 CGRectGetMaxY(self.savedNamesShortcut.frame)+4, width, MAX(58,height));
             [window bringSubviewToFront:self.savedNamesPanel];
@@ -4760,40 +4802,70 @@ static void OGSInstallHooks(void) {
     if (!window) return;
     [self.savedNamesPanel removeFromSuperview];
     self.displayedSavedNames = OGS63SavedNames();
-    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(0,0,220,180)];
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(0,0,144,180)];
     panel.backgroundColor = [UIColor colorWithRed:.09 green:.10 blue:.12 alpha:.97];
     panel.layer.cornerRadius = 7; panel.layer.borderWidth = .5;
     panel.layer.borderColor = [UIColor colorWithWhite:1 alpha:.3].CGColor;
     panel.clipsToBounds = YES;
     self.savedNamesPanel = panel;
-    UIButton *save = [self makeBtn:CGRectMake(5,4,181,26) title:@"+ حفظ اسمي الحالي"
+    UIButton *save = [self makeBtn:CGRectMake(4,4,111,24) title:@"+ حفظ اسمي"
         bg:[UIColor colorWithRed:.22 green:.32 blue:.40 alpha:1] action:@selector(saveCurrentPersonalName:)];
     [panel addSubview:save];
-    UIButton *close = [self makeBtn:CGRectMake(190,4,25,26) title:@"×"
+    UIButton *close = [self makeBtn:CGRectMake(119,4,21,24) title:@"×"
         bg:[UIColor colorWithWhite:.18 alpha:1] action:@selector(toggleSavedNames:)];
     [panel addSubview:close];
-    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(4,34,212,142)];
+    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(4,32,136,144)];
     scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     scroll.alwaysBounceVertical = NO;
     [panel addSubview:scroll];
     if (!self.displayedSavedNames.count) {
-        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(2,0,208,27)];
+        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(2,0,132,24)];
         empty.text = @"لا توجد أسماء محفوظة"; empty.textColor = UIColor.lightGrayColor;
-        empty.font = [UIFont systemFontOfSize:10]; empty.textAlignment = NSTextAlignmentCenter;
+        empty.font = [UIFont systemFontOfSize:9]; empty.textAlignment = NSTextAlignmentCenter;
         [scroll addSubview:empty];
     }
+    CGFloat rowY = 0;
     for (NSUInteger i = 0; i < self.displayedSavedNames.count; ++i) {
-        CGFloat y = (CGFloat)i * 27.0;
-        UIButton *name = [self makeBtn:CGRectMake(0,y,182,24) title:self.displayedSavedNames[i]
+        NSString *value = self.displayedSavedNames[i];
+        const CGFloat nameWidth = 108, available = 100;
+        CGFloat size = 11.0;
+        UIFont *font = [UIFont systemFontOfSize:size weight:UIFontWeightMedium];
+        CGFloat measured = [value sizeWithAttributes:@{NSFontAttributeName:font}].width;
+        while (measured > available && size > 8.0) {
+            size = MAX(8.0, size - 0.5);
+            font = [UIFont systemFontOfSize:size weight:UIFontWeightMedium];
+            measured = [value sizeWithAttributes:@{NSFontAttributeName:font}].width;
+        }
+        BOOL wrap = measured > available;
+        CGFloat height = 24;
+        if (wrap) {
+            NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
+            paragraph.lineBreakMode = NSLineBreakByCharWrapping;
+            CGRect rect = [value boundingRectWithSize:CGSizeMake(available, CGFLOAT_MAX)
+                options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
+                attributes:@{NSFontAttributeName:font, NSParagraphStyleAttributeName:paragraph} context:nil];
+            height = MAX(height, ceil(rect.size.height)+8);
+        }
+        UIButton *name = [self makeBtn:CGRectMake(0,rowY,nameWidth,height) title:value
             bg:[UIColor colorWithWhite:.19 alpha:1] action:@selector(applyPersonalSavedName:)];
-        name.tag = (NSInteger)i; name.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        name.tag = (NSInteger)i;
+        name.contentEdgeInsets = UIEdgeInsetsMake(3,4,3,4);
+        name.titleLabel.font = font;
+        name.titleLabel.textAlignment = NSTextAlignmentCenter;
+        name.titleLabel.numberOfLines = wrap ? 0 : 1;
+        name.titleLabel.adjustsFontSizeToFitWidth = !wrap;
+        name.titleLabel.minimumScaleFactor = 8.0 / size;
+        name.titleLabel.lineBreakMode = NSLineBreakByCharWrapping;
+        name.accessibilityLabel = value;
         [scroll addSubview:name];
-        UIButton *remove = [self makeBtn:CGRectMake(186,y,25,24) title:@"−"
+        UIButton *remove = [self makeBtn:CGRectMake(112,rowY,24,height) title:@"−"
             bg:[UIColor colorWithRed:.30 green:.18 blue:.18 alpha:1] action:@selector(removePersonalSavedName:)];
         remove.tag = (NSInteger)i; remove.accessibilityLabel = @"حذف الاسم المحفوظ";
         [scroll addSubview:remove];
+        rowY += height + 3;
     }
-    scroll.contentSize = CGSizeMake(212, MAX(27, 27*self.displayedSavedNames.count));
+    self.savedNamesContentHeight = MAX(24,rowY);
+    scroll.contentSize = CGSizeMake(136,self.savedNamesContentHeight);
     [window addSubview:panel];
     [self updatePersonalShortcutsInWindow:window];
 }
@@ -4852,14 +4924,60 @@ static void OGSInstallHooks(void) {
                 [text.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor]]];
             page.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
                 initWithTitle:@"إغلاق" style:UIBarButtonItemStyleDone target:self action:@selector(closeArchiveViewer:)];
+            page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+                initWithBarButtonSystemItem:UIBarButtonSystemItemAction target:self action:@selector(shareArchiveFile:)];
+            page.navigationItem.rightBarButtonItem.accessibilityLabel = @"مشاركة ملف TXT";
+            self.openedArchiveURL = url;
             UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:page];
             navigation.modalPresentationStyle = UIModalPresentationFullScreen;
             [root presentViewController:navigation animated:YES completion:nil];
         });
     });
 }
+- (void)shareArchiveFile:(UIBarButtonItem *)sender {
+    NSURL *source = self.openedArchiveURL;
+    if (!source) return;
+    // Snapshot on the same serial queue as archive writes so sharing never
+    // races a partially written line. Only the user's explicit tap shares.
+    dispatch_async(OGS63ArchiveQueue(), ^{
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSURL *dir = [NSURL fileURLWithPath:[NSTemporaryDirectory()
+            stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+        NSError *error = nil;
+        BOOL made = [fm createDirectoryAtURL:dir withIntermediateDirectories:YES
+            attributes:@{NSFileProtectionKey:NSFileProtectionCompleteUntilFirstUserAuthentication} error:&error];
+        NSURL *copy = [dir URLByAppendingPathComponent:source.lastPathComponent];
+        BOOL copied = made && [fm copyItemAtURL:source toURL:copy error:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *presenter = [self gameMainWindow].rootViewController.presentedViewController;
+            if ([presenter isKindOfClass:UINavigationController.class])
+                presenter = ((UINavigationController *)presenter).topViewController;
+            if (!copied || !presenter || presenter.presentedViewController ||
+                ![self.openedArchiveURL isEqual:source]) {
+                dispatch_async(OGS63ArchiveQueue(), ^{ [fm removeItemAtURL:dir error:nil]; });
+                if (!copied && presenter && !presenter.presentedViewController) {
+                    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"تعذر تجهيز الملف"
+                        message:@"حاول مشاركة الأرشيف مرة أخرى." preferredStyle:UIAlertControllerStyleAlert];
+                    [alert addAction:[UIAlertAction actionWithTitle:@"إغلاق" style:UIAlertActionStyleCancel handler:nil]];
+                    [presenter presentViewController:alert animated:YES completion:nil];
+                }
+                return;
+            }
+            UIActivityViewController *share = [[UIActivityViewController alloc]
+                initWithActivityItems:@[copy] applicationActivities:nil];
+            share.popoverPresentationController.barButtonItem = sender;
+            share.completionWithItemsHandler = ^(__unused UIActivityType type, __unused BOOL completed,
+                __unused NSArray *items, __unused NSError *shareError) {
+                dispatch_async(OGS63ArchiveQueue(), ^{ [fm removeItemAtURL:dir error:nil]; });
+            };
+            [presenter presentViewController:share animated:YES completion:nil];
+        });
+    });
+}
+
 - (void)closeArchiveViewer:(id)sender {
     (void)sender;
+    self.openedArchiveURL = nil;
     [[self gameMainWindow].rootViewController dismissViewControllerAnimated:YES completion:nil];
 }
 
@@ -4950,9 +5068,10 @@ static void OGSInstallHooks(void) {
         if (!CGPointEqualToPoint(self.menuPanel.center, center))
             self.menuPanel.center = center;
     }
-    self.containerView.hidden = NO;
-    self.floatingButton.hidden = NO;
-    [gw bringSubviewToFront:self.containerView];
+    BOOL nativeModal = gw.rootViewController.presentedViewController != nil;
+    self.containerView.hidden = nativeModal;
+    self.floatingButton.hidden = nativeModal;
+    if (!nativeModal) [gw bringSubviewToFront:self.containerView];
     [self updateQuickChatShortcutInWindow:gw];
     [self updatePersonalShortcutsInWindow:gw];
 }
