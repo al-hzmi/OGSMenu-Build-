@@ -14,8 +14,8 @@ def check(value, reason):
     if not value:
         raise AssertionError(reason)
 
-release = "OGS64" if 'self.titleLabel.text = @"OGS64";' in src else ("OGS63" if 'self.titleLabel.text = @"OGS63";' in src else ("OGS60" if 'self.titleLabel.text = @"OGS60";' in src else "OGS59"))
-compact = release in ("OGS60", "OGS63", "OGS64")
+release = "OGS65" if 'self.titleLabel.text = @"OGS65";' in src else ("OGS64" if 'self.titleLabel.text = @"OGS64";' in src else ("OGS63" if 'self.titleLabel.text = @"OGS63";' in src else ("OGS60" if 'self.titleLabel.text = @"OGS60";' in src else "OGS59")))
+compact = release in ("OGS60", "OGS63", "OGS64", "OGS65")
 check(src.count(f'self.titleLabel.text = @"{release}";') == 2, "version labeling")
 start = src.index("- (void)setupMenu {")
 end = src.index("- (void)showQuickNotice:", start)
@@ -123,7 +123,7 @@ if compact:
     check(menu.count('@selector(showSelectedNameHistory:)') == 1,
           "duplicate history buttons")
     check('title:@"سجل الأسماء"' not in menu, "old full-size history button remains")
-    if release in ("OGS63", "OGS64"):
+    if release in ("OGS63", "OGS64", "OGS65"):
         check('CGRectMake(42, 5, 96, 18)' in menu and 'CGRectMake(143, 3, 105, 21)' in menu,
               "compact header and archive action must not overlap")
     else:
@@ -140,7 +140,7 @@ if compact:
     print("PASS history layout and host-only room privacy static invariants")
 
 
-if release in ("OGS63", "OGS64"):
+if release in ("OGS63", "OGS64", "OGS65"):
     check('action:@selector(openChatArchive:)' in menu, "archive menu missing")
     check('action:@selector(toggleSavedNames:)' in src, "personal name shortcut missing")
     check('setObject:names forKey:kOGS63SavedNamesKey' in src, "personal names not persisted")
@@ -159,7 +159,7 @@ if release in ("OGS63", "OGS64"):
     check('afterRoom == room && afterActor == actor' in src, "archive room identity guard missing")
     print("PASS OGS63 compact shortcut, saved names and archive static invariants")
 
-if release == "OGS64":
+if release in ("OGS64", "OGS65"):
     check('initWithActivityItems:@[copy]' in src and 'copyItemAtURL:source toURL:copy' in src,
           "archive must share a file snapshot, not a text string")
     check('share.popoverPresentationController.barButtonItem = sender' in src,
@@ -175,3 +175,18 @@ if release == "OGS64":
     check('self.containerView.hidden = nativeModal;' in src,
           "floating OGS panel must not cover archive or share sheet")
     print("PASS OGS64 archive sharing, compact saved names and menu visibility invariants")
+
+if release == "OGS65":
+    check("gOGS65RecentChat.count >= 3" in src and "[gOGS65RecentChat removeObjectAtIndex:0]" in src,
+          "recent chat buffer must be bounded to three entries")
+    check("OGS65BindRecentRoomLocked(0, 0)" in src and
+          "gOGS65RecentRoom != room || gOGS65RecentActor != actor" in src,
+          "recent chat must be cleared on room or actor change")
+    check("OGS65RememberDeliveredChat(room, actor, name, text);" in src and
+          "if (recording && name.length &&" in src,
+          "recent preview must be independent of persistent archive")
+    check("OGS65RecentChatSnapshot(room, actor)" in src and "message:subtitle" in src,
+          "recent messages must be visible directly in composer")
+    check("OGS65RecentChatText(recent, NO, nullptr)" in src,
+          "long messages must have full-text reader")
+    print("PASS OGS65 bounded recent chat preview and room isolation static checks")
